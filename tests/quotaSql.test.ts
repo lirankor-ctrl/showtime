@@ -41,7 +41,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   await db.exec(`reset role; truncate public.smart_import_usage;
     update public.smart_import_limits set per_hour = 5, per_day = 10, global_per_day = 100 where kind = 'page';
-    update public.smart_import_limits set per_hour = 5, per_day = 15, global_per_day = 100 where kind = 'image';`);
+    update public.smart_import_limits set per_hour = 5, per_day = 15, global_per_day = 60 where kind = 'image';`);
 });
 
 /** Call the RPC exactly as the Edge Function does: as `authenticated` with a JWT sub. */
@@ -180,6 +180,6 @@ describe("cannot be bypassed by a signed-in user", () => {
   it("missing limits config fails closed", async () => {
     await db.exec(`delete from public.smart_import_limits where kind = 'image'`);
     expect(await consume(U1, "image")).toBe(false);
-    await db.exec(`insert into public.smart_import_limits (kind, per_hour, per_day, global_per_day) values ('image', 5, 15, 100)`);
+    await db.exec(`insert into public.smart_import_limits (kind, per_hour, per_day, global_per_day) values ('image', 5, 15, 60)`);
   });
 });

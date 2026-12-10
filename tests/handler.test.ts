@@ -144,22 +144,22 @@ describe("helpers", () => {
 });
 
 describe("configurable poster size limit", () => {
-  it("defaults to 2 MB, server-side", async () => {
-    const big = { headers: { "Content-Length": String(3 * 1024 * 1024) }, body: PNG };
-    const ok = { headers: { "Content-Length": String(1900 * 1024) }, body: PNG };
-    const net = fakeNet({ "img.co.il/3mb.jpg": big, "img.co.il/1.9mb.jpg": ok });
-    expect(await handleSmartImport({ mode: "image", url: "https://img.co.il/3mb.jpg" }, deps(net))).toMatchObject({
+  it("defaults to 1 MB, server-side", async () => {
+    const big = { headers: { "Content-Length": String(1100 * 1024) }, body: PNG };
+    const ok = { headers: { "Content-Length": String(1000 * 1024) }, body: PNG };
+    const net = fakeNet({ "img.co.il/1.1mb.jpg": big, "img.co.il/1mb.jpg": ok });
+    expect(await handleSmartImport({ mode: "image", url: "https://img.co.il/1.1mb.jpg" }, deps(net))).toMatchObject({
       json: { code: "too_large" },
     });
-    // Declared 1.9 MB passes the size gate (the fake body is shorter, which is fine).
-    const r = await handleSmartImport({ mode: "image", url: "https://img.co.il/1.9mb.jpg" }, deps(net));
+    // Declared ~1 MB passes the size gate (the fake body is shorter, which is fine).
+    const r = await handleSmartImport({ mode: "image", url: "https://img.co.il/1mb.jpg" }, deps(net));
     expect("json" in r && r.json.ok === false && r.json.code).not.toBe("too_large");
   });
 
   it("override is clamped to a hard ceiling", async () => {
     const { resolveImageMaxBytes, IMAGE_MAX_BYTES_CEILING } = await import("../supabase/functions/_shared/smart-import/config");
-    expect(resolveImageMaxBytes(undefined)).toBe(2 * 1024 * 1024);
-    expect(resolveImageMaxBytes("abc")).toBe(2 * 1024 * 1024);
+    expect(resolveImageMaxBytes(undefined)).toBe(1024 * 1024);
+    expect(resolveImageMaxBytes("abc")).toBe(1024 * 1024);
     expect(resolveImageMaxBytes("1048576")).toBe(1048576);
     expect(resolveImageMaxBytes("999999999")).toBe(IMAGE_MAX_BYTES_CEILING);
     expect(resolveImageMaxBytes("10")).toBe(100 * 1024);

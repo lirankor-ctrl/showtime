@@ -25,7 +25,7 @@ create table if not exists public.smart_import_limits (
 -- Conservative initial limits (keep in sync with config.ts QUOTA_DEFAULTS).
 insert into public.smart_import_limits (kind, per_hour, per_day, global_per_day) values
   ('page', 5, 10, 100),
-  ('image', 5, 15, 100)
+  ('image', 5, 15, 60)
 on conflict (kind) do nothing;
 
 -- RLS on with NO policies: users can't read or change limits.

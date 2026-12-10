@@ -21,10 +21,10 @@ export interface QuotaLimits {
 
 export const QUOTA_DEFAULTS: Record<QuotaKind, QuotaLimits> = {
   page: { perHour: 5, perDay: 10, globalPerDay: 100 },
-  image: { perHour: 5, perDay: 15, globalPerDay: 100 },
+  image: { perHour: 5, perDay: 15, globalPerDay: 60 },
 };
 
-export const IMAGE_MAX_BYTES_DEFAULT = 2 * 1024 * 1024;
+export const IMAGE_MAX_BYTES_DEFAULT = 1024 * 1024;
 export const IMAGE_MAX_BYTES_MIN = 100 * 1024;
 export const IMAGE_MAX_BYTES_CEILING = 5 * 1024 * 1024;
 

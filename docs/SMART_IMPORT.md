@@ -91,7 +91,7 @@ the details. pdf.js (~1.8 MB) is lazy-loaded and excluded from the PWA precache.
 - **Auth:** Supabase gateway JWT check + `auth.getUser()` in the function. No service-role key anywhere.
 - **SSRF:** http/https only; ports 80/443 only; no credentials in URLs; internal hostnames (`localhost`, `*.local`, `*.internal`, single-label…) refused; **every DNS answer must be public** (allow-list: public IPv4, IPv6 `2000::/3` minus special ranges) — blocks loopback, RFC1918, CGNAT, link-local / `169.254.169.254` / `fd00:ec2::254` metadata, multicast, IPv4-mapped/6to4/Teredo/NAT64.
 - **DNS rebinding:** we resolve, validate, then **connect to the validated IP** ourselves; TLS still verifies the certificate against the real hostname (SNI). Redirects are re-validated hop by hop (max 4).
-- **Limits:** page 1.5 MB (truncated, not parsed further), 9 s; robots.txt 64 KB, 4 s (no answer ⇒ stop, don’t fetch the page); image 2 MB (configurable, hard ceiling 5 MB), 10 s, rejected not truncated; gzip/deflate output capped (zip-bomb safe); request body ≤ 4 KB.
+- **Limits:** page 1.5 MB (truncated, not parsed further), 9 s; robots.txt 64 KB, 4 s (no answer ⇒ stop, don’t fetch the page); image 1 MB (configurable, hard ceiling 5 MB), 10 s, rejected not truncated; gzip/deflate output capped (zip-bomb safe); request body ≤ 4 KB.
 - **No script execution:** HTML parsed as inert markup; all values cleaned (tags, entities, control & bidi-override chars stripped, lengths capped); URLs must be http(s). React renders text only.
 - **Images:** validated by magic bytes (JPEG/PNG/GIF/WEBP/AVIF; SVG refused), served with `nosniff` + `default-src 'none'`.
 - **Politeness:** honest User-Agent (`showtime-eventimport`), robots.txt honored, anti-bot pages (Cloudflare/Imperva/CAPTCHA) detected and **not bypassed** — the user gets “לא ניתן לקרוא את האתר באופן אוטומטי” with fallbacks to text/manual.
@@ -106,8 +106,8 @@ All defaults live in `supabase/functions/_shared/smart-import/config.ts`.
 | Page imports per user | 5 / hour, 10 / day | Postgres (server) | `update public.smart_import_limits set per_hour=…, per_day=… where kind='page'` |
 | Poster downloads per user | 5 / hour, 15 / day | Postgres (server) | same, `kind='image'` |
 | Page imports, all users | 100 / day | Postgres (server) | `global_per_day` |
-| Poster downloads, all users | 100 / day | Postgres (server) | `global_per_day` |
-| Remote poster size | 2 MB | Edge Function (server) | secret `SMART_IMPORT_IMAGE_MAX_BYTES` (clamped 100 KB – 5 MB) |
+| Poster downloads, all users | 60 / day | Postgres (server) | `global_per_day` |
+| Remote poster size | 1 MB | Edge Function (server) | secret `SMART_IMPORT_IMAGE_MAX_BYTES` (clamped 100 KB – 5 MB) |
 | Stored poster size | 1200 px longest edge, JPEG 0.85 | Browser, before upload | `POSTER_MAX_EDGE` in config.ts |
 
 **Why the quotas can't be bypassed:** the function runs `consume_smart_import_quota()` before
@@ -127,16 +127,17 @@ could upload a larger image of its *own* poster. It only affects that user's own
 | Resource | Worst case (every cap hit every day) | Realistic | Free plan includes |
 |---|---|---|---|
 | Edge Function invocations | 200/day ≈ 6,000/month | far less | 500,000/month |
-| Function egress (poster bytes back to browser) | 100 × 2 MB × 30 ≈ **6 GB** | posters are ~0.2–0.5 MB → ~0.6–1.5 GB | 5 GB/month (shared with the whole app) |
+| Function egress (poster bytes back to browser) | 60 × 1 MB × 30 ≈ **1.8 GB** | posters are ~0.2–0.5 MB → ~0.4–0.9 GB | 5 GB/month (shared with the whole app) |
 | Function egress (page JSON) | 100 × ~10 KB × 30 ≈ 30 MB | — | (same) |
-| Inbound page/image downloads | ≤ 3,000 × 1.5 MB + 3,000 × 2 MB | — | ingress isn't billed |
+| Inbound page/image downloads | ≤ 3,000 × 1.5 MB (+ ≤ 4 lookup requests each) + 1,800 × 1 MB | — | ingress isn't billed |
 | Database | 2 tiny tables, rows deleted after 2 days (< 1 MB) | — | 500 MB |
 | Storage | 1 optimized poster per saved event (~100–300 KB) | — | 1 GB |
 
-The only theoretical overrun is egress, and only if 100 posters of a full 2 MB are downloaded
-every single day. On the Free plan going over quota doesn't produce charges (the project gets
-usage warnings/restrictions); nothing here can create a bill. To guarantee headroom, lower the
-global poster cap (e.g. 60/day ≈ 3.6 GB max) or `SMART_IMPORT_IMAGE_MAX_BYTES` (1 MB halves it).
+Worst case (every cap hit every single day) the feature adds ≈ 1.8 GB/month of egress — within
+the Free plan's 5 GB, but that quota is shared with the rest of the app (photos, posters, API).
+On the Free plan, going over quota doesn't bill (usage warnings / restrictions). On a paid plan
+egress beyond the included amount is billed per GB, so check the plan; lower
+`global_per_day` or `SMART_IMPORT_IMAGE_MAX_BYTES` to tighten further.
 
 ## Deploying (requires approval — NOT done)
 
