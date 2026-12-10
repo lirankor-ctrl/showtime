@@ -66,9 +66,15 @@ data and rotating-barcode settings are never read into the result.
 **Poster:** e-tickets usually have none, so `officialSites.ts` looks the show up on the venue's
 **official** site: only the show *name* is used, only the venue's public sitemap is read (no
 search engines), the slug must equal the name exactly and the page title must confirm it;
-portrait images are preferred over banners. No exact match → no poster (never a guess). The
-public show page becomes the event link; **the private ticket link is never saved** (also when
-found in pasted text), returned or logged. Currently configured: Habima.
+portrait images are preferred over banners. No exact match → no poster (never a guess).
+
+**The event link is always the exact link the user pasted** (query string included; for text
+import, the link found in the text), so a saved e-ticket event opens the user's actual tickets.
+The public show page is only used behind the scenes for the poster. Private ticket links live
+only in the owner's `events` row (RLS: `auth.uid() = user_id` for every operation), are
+**removed from share payloads** (`data/shares.ts#shareableTicketUrl`, also applied when a share
+is accepted), travel to the Edge Function only in the POST body, and are never logged.
+Currently configured: Habima.
 
 Requests per e-ticket import: ticket robots.txt + document + official robots.txt + sitemap +
 show page = 5, still counted as one page import.

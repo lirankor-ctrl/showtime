@@ -40,6 +40,12 @@ function LoadingState({ onCancel }: { onCancel: () => void }) {
   );
 }
 
+/** The pasted link verbatim when it is already a full http(s) URL; otherwise its normalized form. */
+function exactLink(pasted: string, normalized: string): string {
+  const trimmed = pasted.trim();
+  return /^https?:\/\//i.test(trimmed) ? trimmed : normalized;
+}
+
 function hasAnything(e: ExtractedEvent): boolean {
   return Boolean(e.title || e.date || e.venue || e.performances.length || e.url || e.seats);
 }
@@ -87,8 +93,8 @@ export default function SmartImport() {
     }
   }
 
-  function toReview(ev: ExtractedEvent, origin: Mode, notes: string[] = []) {
-    const draft = buildDraft(ev, origin);
+  function toReview(ev: ExtractedEvent, origin: Mode, notes: string[] = [], originalUrl?: string) {
+    const draft = buildDraft(ev, origin, originalUrl);
     draft.notes = [...notes, ...draft.notes];
     setStep({ kind: "review", draft });
   }
@@ -102,7 +108,9 @@ export default function SmartImport() {
       return;
     }
     const page = await fetchPage(normalized);
-    if (page) toReview(page.event, "url", page.notes);
+    // Keep the link exactly as pasted (query string and all) — e.g. an
+    // e-ticket link must still open the user's tickets after saving.
+    if (page) toReview(page.event, "url", page.notes, exactLink(url, normalized));
   }
 
   function onParseText(e: React.FormEvent) {
@@ -116,7 +124,7 @@ export default function SmartImport() {
     }
     const link = parsed.url?.value ? normalizeUrl(parsed.url.value) : null;
     if (link) setStep({ kind: "enrich", parsed, url: link });
-    else toReview(parsed, "text");
+    else toReview(parsed, "text", [], parsed.url?.value);
   }
 
   async function onPdfChosen(e: React.ChangeEvent<HTMLInputElement>) {
@@ -138,10 +146,10 @@ export default function SmartImport() {
   async function onEnrich(parsed: ExtractedEvent, link: string) {
     const page = await fetchPage(link);
     if (page) {
-      toReview(mergeExtracted(parsed, page.event), "text", page.notes);
+      toReview(mergeExtracted(parsed, page.event), "text", page.notes, parsed.url?.value);
     } else {
       // Page unreadable / cancelled: continue with the text alone.
-      toReview(parsed, "text");
+      toReview(parsed, "text", [], parsed.url?.value);
     }
   }
 
@@ -192,7 +200,7 @@ export default function SmartImport() {
             רק הקישור עצמו נשלח לקריאה — לא תוכן ההודעה.
           </p>
           <div className="btn-row">
-            <button type="button" className="btn ghost" style={{ flex: 1 }} onClick={() => toReview(step.parsed, "text")}>
+            <button type="button" className="btn ghost" style={{ flex: 1 }} onClick={() => toReview(step.parsed, "text", [], step.parsed.url?.value)}>
               המשך בלי
             </button>
             <button type="button" className="btn primary" style={{ flex: 1 }} onClick={() => onEnrich(step.parsed, step.url)}>

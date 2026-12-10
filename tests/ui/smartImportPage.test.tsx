@@ -214,7 +214,7 @@ describe("Electronic tickets and ticket PDFs", () => {
     expect(screen.getByRole("alert").textContent).toContain("לא נמצא טקסט בקובץ");
   });
 
-  it("an e-ticket import shows the ticket details and saves only the public show link", async () => {
+  it("an e-ticket import shows the ticket details and keeps the exact pasted ticket link", async () => {
     importMock.mockResolvedValue({
       ok: true,
       kind: "ticket",
@@ -238,11 +238,13 @@ describe("Electronic tickets and ticket PDFs", () => {
     await flush();
     expect(screen.getByText("זוהה כרטיס אלקטרוני — הפרטים נלקחו מהכרטיס עצמו.")).toBeTruthy();
     expect(screen.getByDisplayValue("אולם מסקין · שורה 6 · מושבים 4, 5")).toBeTruthy();
-    expect(screen.getByDisplayValue("https://www.habima.co.il/shows/x/")).toBeTruthy();
-    expect(screen.queryByDisplayValue(TICKET)).toBeNull();
+    expect(screen.getByDisplayValue(TICKET)).toBeTruthy(); // exact, with ?id=
+    expect(screen.queryByDisplayValue("https://www.habima.co.il/shows/x/")).toBeNull();
+    expect(screen.getByText(/נשמר רק אצלך/)).toBeTruthy();
+    expect(screen.getByAltText("תצוגה מקדימה של הכרזה")).toBeTruthy(); // poster still found
   });
 
-  it("a private ticket link found in pasted text is never put in the event link field", async () => {
+  it("a ticket link found in pasted text is kept as the event link", async () => {
     renderPage("/events/new/import/text");
     fireEvent.change(screen.getByLabelText("טקסט ההזמנה"), {
       target: { value: `הכרטיסים שלך להצגה "החבורה" 28/12/2026 בשעה 20:00 ${TICKET}` },
@@ -251,6 +253,6 @@ describe("Electronic tickets and ticket PDFs", () => {
     fireEvent.click(screen.getByRole("button", { name: "המשך בלי" }));
     await flush();
     expect(screen.getByText("בדיקה ואישור פרטי האירוע")).toBeTruthy();
-    expect(screen.queryByDisplayValue(TICKET)).toBeNull();
+    expect(screen.getByDisplayValue(TICKET)).toBeTruthy();
   });
 });

@@ -11,6 +11,8 @@ import {
 } from "../supabase/functions/_shared/smart-import/officialSites";
 import { eDocumentRef, isPrivateTicketUrl } from "../supabase/functions/_shared/smart-import/privateLinks";
 import { buildDraft } from "../src/smartImport/draft";
+import { buildSharePayload, shareableTicketUrl, sharedPayloadToEvent } from "../src/data/shares";
+import type { ShowEvent } from "../src/types";
 import { fakeNet } from "./helpers/fakeNet";
 
 const KEY = "00000000-1111-4222-8333-444444444444";
@@ -246,16 +248,35 @@ describe("handler: electronic ticket end-to-end (fake network)", () => {
   });
 });
 
-describe("draft never saves a private ticket link", () => {
-  it("drops it from the event link, keeps it for enrichment only", () => {
-    const fromText = buildDraft({ performances: [], posters: [], url: { value: TICKET_URL, source: "text", confidence: "detected" } }, "text");
-    expect(fromText.form.ticketUrl).toBe("");
-    expect(fromText.enrichUrl).toBe(TICKET_URL);
-    expect(fromText.status.ticketUrl?.hint).toContain("אינו נשמר");
-    const official = buildDraft(
-      { performances: [], posters: [], url: { value: "https://www.habima.co.il/shows/x/", source: "official", confidence: "detected" } },
-      "url",
-    );
-    expect(official.form.ticketUrl).toBe("https://www.habima.co.il/shows/x/");
+describe("the original link is kept; sharing never copies a private one", () => {
+  const official = { value: "https://www.habima.co.il/shows/x/", source: "official", confidence: "detected" } as const;
+
+  it("an e-ticket import keeps the exact pasted link, not the public page", () => {
+    const d = buildDraft({ performances: [], posters: [], url: official }, "url", TICKET_URL);
+    expect(d.form.ticketUrl).toBe(TICKET_URL);
+    expect(d.status.ticketUrl).toMatchObject({ state: "detected", source: "url" });
+    expect(d.status.ticketUrl?.hint).toContain("נשמר רק אצלך");
+  });
+
+  it("any pasted link is kept verbatim (no re-encoding, no added slash)", () => {
+    const pasted = "https://www.habima.co.il/shows/החבורה?utm=x&a=1";
+    expect(buildDraft({ performances: [], posters: [] }, "url", pasted).form.ticketUrl).toBe(pasted);
+    expect(buildDraft({ performances: [], posters: [] }, "url", pasted).status.ticketUrl?.hint).toBeUndefined();
+  });
+
+  it("a link found in pasted text is kept too; without one, the page link is used", () => {
+    const fromText = buildDraft({ performances: [], posters: [], url: official }, "text", TICKET_URL);
+    expect(fromText.form.ticketUrl).toBe(TICKET_URL);
+    expect(buildDraft({ performances: [], posters: [], url: official }, "url").form.ticketUrl).toBe(official.value);
+  });
+
+  it("sharing leaves out private ticket links (outgoing and on accept), keeps public ones", () => {
+    const ev = { id: "1", title: "החבורה", category: "play", date: "2026-12-28", createdAt: 0, updatedAt: 0 } as unknown as ShowEvent;
+    expect(buildSharePayload({ ...ev, ticketUrl: TICKET_URL }, "me").ticketUrl).toBeUndefined();
+    expect(JSON.stringify(buildSharePayload({ ...ev, ticketUrl: TICKET_URL }, "me"))).not.toContain(ID);
+    expect(buildSharePayload({ ...ev, ticketUrl: official.value }, "me").ticketUrl).toBe(official.value);
+    const legacy = { ...buildSharePayload(ev, "me"), ticketUrl: TICKET_URL };
+    expect(sharedPayloadToEvent(legacy).ticketUrl).toBeUndefined();
+    expect(shareableTicketUrl(undefined)).toBeUndefined();
   });
 });

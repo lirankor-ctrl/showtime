@@ -76,6 +76,9 @@ export default function EventForm({ importDraft, onCancelImport }: Props = {}) {
     setDuplicates(null);
   }
 
+  /** Booking-only fields (seats, ticket count) come from pasted text or an e-ticket. */
+  const fromBooking = importDraft?.origin === "text" || importDraft?.status.seats?.source === "ticket";
+
   /** Review-screen status line for a field (hidden once the user edits it). */
   function note(key: FieldKey) {
     if (!importDraft || touched.has(key)) return null;
@@ -310,7 +313,7 @@ export default function EventForm({ importDraft, onCancelImport }: Props = {}) {
             onChange={(e) => set("seats", e.target.value)}
             placeholder="שורה 7, מקומות 12–13"
           />
-          {importDraft?.origin === "text" && note("seats")}
+          {fromBooking && note("seats")}
         </div>
 
         <div className="field-row">
@@ -322,7 +325,7 @@ export default function EventForm({ importDraft, onCancelImport }: Props = {}) {
               value={form.ticketsCount ?? ""}
               onChange={(e) => set("ticketsCount", Number(e.target.value) || undefined)}
             />
-            {importDraft?.origin === "text" && note("ticketsCount")}
+            {fromBooking && note("ticketsCount")}
           </div>
           <div className="field">
             <label>מחיר כרטיס (₪)</label>
@@ -345,6 +348,7 @@ export default function EventForm({ importDraft, onCancelImport }: Props = {}) {
             onChange={(e) => set("ticketUrl", e.target.value)}
             placeholder="https://"
           />
+          {note("ticketUrl")}
         </div>
 
         {subscriptions.length > 0 && (

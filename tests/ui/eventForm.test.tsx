@@ -127,6 +127,23 @@ describe("Smart Import review screen", () => {
     expect(screen.getByTestId("landing").textContent).toBe("/events/new-id|null");
   });
 
+  it("saves the exact original e-ticket link (query string included); it stays editable", async () => {
+    const ticket = "https://tickets.habima.co.il/edocument/00000000-1111-4222-8333-444444444444/?id=123456789012345";
+    const d = draft();
+    renderAt("/x", <EventForm importDraft={{ ...d, form: { ...d.form, ticketUrl: ticket } }} />);
+    const input = screen.getByDisplayValue(ticket);
+    submit();
+    await flush();
+    expect(app.saveEvent.mock.calls[0][0].ticketUrl).toBe(ticket);
+    cleanup();
+    renderAt("/x", <EventForm importDraft={{ ...d, form: { ...d.form, ticketUrl: ticket } }} />);
+    fireEvent.change(screen.getByDisplayValue(ticket), { target: { value: "https://www.habima.co.il/shows/x/" } });
+    submit();
+    await flush();
+    expect(app.saveEvent.mock.calls.at(-1)?.[0].ticketUrl).toBe("https://www.habima.co.il/shows/x/");
+    expect(input).toBeTruthy();
+  });
+
   it("saves without a poster when the user removes it", async () => {
     renderAt("/x", <EventForm importDraft={draft()} />);
     fireEvent.click(screen.getByRole("button", { name: "הסרה" }));

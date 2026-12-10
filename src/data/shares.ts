@@ -6,6 +6,15 @@ import type {
   SharedEventPayload,
 } from "../types";
 import type { SharedEventRow } from "../lib/database.types";
+import { isPrivateTicketUrl } from "../../supabase/functions/_shared/smart-import/privateLinks";
+
+/**
+ * A personal e-ticket / order link opens the owner's actual tickets, so it is
+ * never copied into a share. Public event links are still shared.
+ */
+export function shareableTicketUrl(url: string | undefined): string | undefined {
+  return url && !isPrivateTicketUrl(url) ? url : undefined;
+}
 
 export type ShareResult = "ok" | "not_found" | "self";
 
@@ -25,7 +34,7 @@ export function buildSharePayload(
     seats: event.seats,
     ticketsCount: event.ticketsCount,
     ticketPrice: event.ticketPrice,
-    ticketUrl: event.ticketUrl,
+    ticketUrl: shareableTicketUrl(event.ticketUrl),
     notes: event.notes,
     rating: event.rating,
     review: event.review,
@@ -49,7 +58,8 @@ export function sharedPayloadToEvent(
     seats: data.seats,
     ticketsCount: data.ticketsCount,
     ticketPrice: data.ticketPrice,
-    ticketUrl: data.ticketUrl,
+    // Also filtered on accept: covers shares created before this rule.
+    ticketUrl: shareableTicketUrl(data.ticketUrl),
     notes: data.notes,
     rating: data.rating,
     review: data.review,

@@ -72,11 +72,18 @@ function statusOf<T>(f: Extracted<T> | undefined, fmt: (v: T) => string = String
 
 const money = (n: number) => `${Number.isInteger(n) ? n : n.toFixed(2)} ₪`;
 
-export function buildDraft(ev: ExtractedEvent, origin: ImportOrigin): ImportDraft {
+/**
+ * @param originalUrl The exact link the user gave (pasted URL, or the link found
+ * in pasted text). It is always kept as the event's link — even a private
+ * e-ticket link, so the saved event opens the user's actual tickets; it is
+ * private to the owner and left out when sharing (see data/shares.ts).
+ */
+export function buildDraft(ev: ExtractedEvent, origin: ImportOrigin, originalUrl?: string): ImportDraft {
   const status: ImportDraft["status"] = {};
   const notesLines: string[] = [];
   const messages: string[] = [];
-  const publicUrl = ev.url && !isPrivateTicketUrl(ev.url.value) ? ev.url.value : undefined;
+  const link = originalUrl || ev.url?.value || "";
+  const linkSource = originalUrl ? "url" : ev.url?.source;
 
   const form: NewEventInput = {
     title: ev.title?.value ?? "",
@@ -87,8 +94,7 @@ export function buildDraft(ev: ExtractedEvent, origin: ImportOrigin): ImportDraf
     city: ev.city?.value ?? "",
     seats: ev.seats?.value ?? "",
     notes: "",
-    // A private ticket link is a bearer token for the tickets — never saved.
-    ticketUrl: publicUrl ?? "",
+    ticketUrl: link,
     ticketsCount: ev.ticketsCount?.value,
   };
 
@@ -96,9 +102,13 @@ export function buildDraft(ev: ExtractedEvent, origin: ImportOrigin): ImportDraf
   status.category = statusOf(ev.category);
   status.venue = statusOf(ev.venue);
   status.city = statusOf(ev.city);
-  status.ticketUrl = publicUrl
-    ? { state: "detected", source: ev.url?.source }
-    : { state: "missing", hint: ev.url ? "קישור אישי לכרטיס אינו נשמר באירוע" : undefined };
+  status.ticketUrl = link
+    ? {
+        state: "detected",
+        source: linkSource,
+        hint: isPrivateTicketUrl(link) ? "קישור אישי לכרטיסים — נשמר רק אצלך ואינו מועבר בשיתוף" : undefined,
+      }
+    : { state: "missing" };
   status.seats = statusOf(ev.seats);
   status.ticketsCount = statusOf(ev.ticketsCount);
 
