@@ -457,6 +457,25 @@ create trigger user_external_links_set_updated_at
 -- ----------------------------------------------------------------------------
 -- Smart Event Import rate limiting (same as migrations/20261210_smart_import_quota.sql)
 -- ----------------------------------------------------------------------------
+-- 1) Configurable limits ------------------------------------------------------
+create table if not exists public.smart_import_limits (
+  kind text primary key check (kind in ('page', 'image')),
+  per_hour int not null check (per_hour >= 0),
+  per_day int not null check (per_day >= 0),
+  global_per_day int not null check (global_per_day >= 0),
+  updated_at timestamptz not null default now()
+);
+
+-- Conservative initial limits (keep in sync with config.ts QUOTA_DEFAULTS).
+insert into public.smart_import_limits (kind, per_hour, per_day, global_per_day) values
+  ('page', 5, 10, 100),
+  ('image', 5, 15, 100)
+on conflict (kind) do nothing;
+
+-- RLS on with NO policies: users can't read or change limits.
+alter table public.smart_import_limits enable row level security;
+
+-- 2) Usage log ----------------------------------------------------------------
 create table if not exists public.smart_import_usage (
   id bigint generated always as identity primary key,
   user_id uuid not null references auth.users (id) on delete cascade,
@@ -469,14 +488,12 @@ create index if not exists smart_import_usage_user_idx
 create index if not exists smart_import_usage_global_idx
   on public.smart_import_usage (kind, created_at desc);
 
--- RLS on, and deliberately NO policies: users can't read, insert or delete
--- usage rows directly (so they can't reset their own counters). Only the
--- SECURITY DEFINER function below writes here.
+-- RLS on with NO policies: users can't read, insert or delete usage rows
+-- (so they can't reset their own counters). Only the function below writes.
 alter table public.smart_import_usage enable row level security;
 
--- Returns true and records one use when under the limits; false otherwise.
---   page imports : 10 / hour, 30 / day per user;  500 / day across all users
---   poster fetch : 20 / hour, 60 / day per user; 1000 / day across all users
+-- 3) Atomic check-and-consume -------------------------------------------------
+-- Returns true and records one use when under every limit; false otherwise.
 create or replace function public.consume_smart_import_quota(p_kind text)
 returns boolean
 language plpgsql
@@ -485,9 +502,7 @@ set search_path = public
 as $$
 declare
   uid uuid := auth.uid();
-  per_hour int;
-  per_day int;
-  global_day int;
+  lim public.smart_import_limits%rowtype;
   used_hour int;
   used_day int;
   used_global int;
@@ -496,21 +511,18 @@ begin
     return false;
   end if;
 
-  if p_kind = 'page' then
-    per_hour := 10; per_day := 30; global_day := 500;
-  elsif p_kind = 'image' then
-    per_hour := 20; per_day := 60; global_day := 1000;
-  else
-    return false;
+  select * into lim from public.smart_import_limits where kind = p_kind;
+  if not found then
+    return false; -- unknown kind or missing config → fail closed
   end if;
 
-  -- Serialize concurrent calls per user+kind so parallel requests can't
-  -- slip past the limit.
-  perform pg_advisory_xact_lock(hashtext(uid::text || ':' || p_kind));
+  -- Serialize concurrent calls (one lock per kind covers the global cap too)
+  -- so parallel requests can't slip past any limit.
+  perform pg_advisory_xact_lock(hashtext('smart_import:' || p_kind));
 
-  -- Keep the table tiny: rows older than 2 days are no longer needed.
+  -- Keep the table tiny: rows older than 2 days are never needed.
   delete from public.smart_import_usage
-   where user_id = uid and created_at < now() - interval '2 days';
+   where created_at < now() - interval '2 days';
 
   select count(*) filter (where created_at > now() - interval '1 hour'),
          count(*)
@@ -523,7 +535,9 @@ begin
     from public.smart_import_usage
    where kind = p_kind and created_at > now() - interval '1 day';
 
-  if used_hour >= per_hour or used_day >= per_day or used_global >= global_day then
+  if used_hour >= lim.per_hour
+     or used_day >= lim.per_day
+     or used_global >= lim.global_per_day then
     return false;
   end if;
 

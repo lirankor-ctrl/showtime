@@ -160,3 +160,23 @@ describe("helpers", () => {
     expect(cleanTitle("רק כותרת", "", "x.co.il")).toBe("רק כותרת");
   });
 });
+
+describe("weak text dates are not guessed", () => {
+  const today = new Date(2026, 11, 10);
+  it("ignores a past premiere date in body text", () => {
+    const html = `<html><head><title>הצגה</title><meta property="og:title" content="חנאל ומכבית"></head>
+      <body><main><p>בכורה: 27/03/2026</p></main></body></html>`;
+    expect(extractFromHtml(html, "https://theatre.example.co.il/show", { today }).event.date).toBeUndefined();
+  });
+
+  it("ignores a time-less release date on a movie page, keeps a real showtime", () => {
+    const movie = (body: string) => `<html><head>
+      <script type="application/ld+json">{"@type":"Movie","name":"שטח אש"}</script></head>
+      <body><main>${body}</main></body></html>`;
+    const release = extractFromHtml(movie("<p>בקולנוע מ-17/12/2026</p>"), "https://cinema.example.co.il/movie/1", { today });
+    expect(release.event.date).toBeUndefined();
+    const show = extractFromHtml(movie("<p>הקרנה: 17/12/2026 בשעה 21:30</p>"), "https://cinema.example.co.il/movie/1", { today });
+    expect(show.event.date?.value).toBe("2026-12-17");
+    expect(show.event.time?.value).toBe("21:30");
+  });
+});

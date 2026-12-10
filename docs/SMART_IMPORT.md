@@ -58,7 +58,7 @@ left empty until chosen). Off-quarter-hour times (e.g. 19:10) are kept as-is.
 - **Auth:** Supabase gateway JWT check + `auth.getUser()` in the function. No service-role key anywhere.
 - **SSRF:** http/https only; ports 80/443 only; no credentials in URLs; internal hostnames (`localhost`, `*.local`, `*.internal`, single-label…) refused; **every DNS answer must be public** (allow-list: public IPv4, IPv6 `2000::/3` minus special ranges) — blocks loopback, RFC1918, CGNAT, link-local / `169.254.169.254` / `fd00:ec2::254` metadata, multicast, IPv4-mapped/6to4/Teredo/NAT64.
 - **DNS rebinding:** we resolve, validate, then **connect to the validated IP** ourselves; TLS still verifies the certificate against the real hostname (SNI). Redirects are re-validated hop by hop (max 4).
-- **Limits:** page 1.5 MB (truncated, not parsed further), 9 s; robots.txt 64 KB, 4 s (no answer ⇒ stop, don’t fetch the page); image 5 MB, 10 s, rejected not truncated; gzip/deflate output capped (zip-bomb safe); request body ≤ 4 KB.
+- **Limits:** page 1.5 MB (truncated, not parsed further), 9 s; robots.txt 64 KB, 4 s (no answer ⇒ stop, don’t fetch the page); image 2 MB (configurable, hard ceiling 5 MB), 10 s, rejected not truncated; gzip/deflate output capped (zip-bomb safe); request body ≤ 4 KB.
 - **No script execution:** HTML parsed as inert markup; all values cleaned (tags, entities, control & bidi-override chars stripped, lengths capped); URLs must be http(s). React renders text only.
 - **Images:** validated by magic bytes (JPEG/PNG/GIF/WEBP/AVIF; SVG refused), served with `nosniff` + `default-src 'none'`.
 - **Politeness:** honest User-Agent (`showtime-eventimport`), robots.txt honored, anti-bot pages (Cloudflare/Imperva/CAPTCHA) detected and **not bypassed** — the user gets “לא ניתן לקרוא את האתר באופן אוטומטי” with fallbacks to text/manual.
@@ -66,18 +66,44 @@ left empty until chosen). Off-quarter-hour times (e.g. 19:10) are kept as-is.
 
 ## Rate limits & cost protection
 
-Enforced in Postgres by `consume_smart_import_quota()` (fails closed if the migration isn’t applied):
+All defaults live in `supabase/functions/_shared/smart-import/config.ts`.
 
-| | per user / hour | per user / day | all users / day |
+| Limit | Default | Enforced | How to change |
 |---|---|---|---|
-| Page import | 10 | 30 | 500 |
-| Poster download | 20 | 60 | 1000 |
+| Page imports per user | 5 / hour, 10 / day | Postgres (server) | `update public.smart_import_limits set per_hour=…, per_day=… where kind='page'` |
+| Poster downloads per user | 5 / hour, 15 / day | Postgres (server) | same, `kind='image'` |
+| Page imports, all users | 100 / day | Postgres (server) | `global_per_day` |
+| Poster downloads, all users | 100 / day | Postgres (server) | `global_per_day` |
+| Remote poster size | 2 MB | Edge Function (server) | secret `SMART_IMPORT_IMAGE_MAX_BYTES` (clamped 100 KB – 5 MB) |
+| Stored poster size | 1200 px longest edge, JPEG 0.85 | Browser, before upload | `POSTER_MAX_EDGE` in config.ts |
 
-- Requests happen only on an explicit user action; ≤ 2 outbound requests per page import (robots.txt + page, plus redirects), 1 per poster.
-- Suggested posters are previewed directly from their public URL (no server cost); only the **chosen** poster is downloaded — once, at save time, after the event exists. Nothing is stored before approval, so cancelling leaves no files.
-- Posters are downscaled (≤1600px) and re-encoded as JPEG in the browser before upload → small Storage/bandwidth footprint; the existing upload path removes any previous poster (no orphans).
-- Usage rows older than 2 days are deleted on each call (table stays tiny).
-- Worst case with the global caps: 500 page fetches (≤1.5 MB) + 1000 poster downloads (≤5 MB) per day ≈ well under ~6 GB/day theoretical max; realistic usage is a few MB/day. Supabase Free plan includes 500K Edge Function invocations/month and 5 GB egress/month — **watch egress** if many users import many large posters; lower the `image` caps in the SQL function if needed.
+**Why the quotas can't be bypassed:** the function runs `consume_smart_import_quota()` before
+any outbound request, as the signed-in user. Both tables have RLS on with no policies, so a
+user can't read, insert, delete or update usage rows or limits (even with the anon key and
+their own JWT); the function counts per user **and** globally under an advisory lock (no race
+past the limit); unknown kinds, anonymous calls and a missing limits row all return false;
+any RPC error makes the Edge Function refuse (fail closed). Setting a limit to 0 switches that
+part of the feature off instantly. Proven against real Postgres in `tests/quotaSql.test.ts`.
+
+**Poster resolution is a cost control, not a security boundary:** uploads go from the browser
+straight to Storage (existing `setEventPoster` path, RLS-protected), so a modified client
+could upload a larger image of its *own* poster. It only affects that user's own storage.
+
+### Monthly cost under these limits (Supabase Free plan)
+
+| Resource | Worst case (every cap hit every day) | Realistic | Free plan includes |
+|---|---|---|---|
+| Edge Function invocations | 200/day ≈ 6,000/month | far less | 500,000/month |
+| Function egress (poster bytes back to browser) | 100 × 2 MB × 30 ≈ **6 GB** | posters are ~0.2–0.5 MB → ~0.6–1.5 GB | 5 GB/month (shared with the whole app) |
+| Function egress (page JSON) | 100 × ~10 KB × 30 ≈ 30 MB | — | (same) |
+| Inbound page/image downloads | ≤ 3,000 × 1.5 MB + 3,000 × 2 MB | — | ingress isn't billed |
+| Database | 2 tiny tables, rows deleted after 2 days (< 1 MB) | — | 500 MB |
+| Storage | 1 optimized poster per saved event (~100–300 KB) | — | 1 GB |
+
+The only theoretical overrun is egress, and only if 100 posters of a full 2 MB are downloaded
+every single day. On the Free plan going over quota doesn't produce charges (the project gets
+usage warnings/restrictions); nothing here can create a bill. To guarantee headroom, lower the
+global poster cap (e.g. 60/day ≈ 3.6 GB max) or `SMART_IMPORT_IMAGE_MAX_BYTES` (1 MB halves it).
 
 ## Deploying (requires approval — NOT done)
 

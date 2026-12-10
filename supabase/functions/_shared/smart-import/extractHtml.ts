@@ -152,7 +152,14 @@ export function extractFromHtml(html: string, pageUrl: string, opts: { today?: D
     const scope = mainText($) || bodyText;
     const dates = findDates(scope, opts.today);
     const times = findTimes(scope);
-    const perfs = pairPerformances(dates, times).slice(0, MAX_PERFORMANCES);
+    const isMovie = ev.category?.value === "movie";
+    const todayStr = localDateStr(opts.today ?? new Date());
+    // Loose body text is weak evidence: a past date is a premiere/article
+    // date, and a time-less date on a movie page is its release date —
+    // neither is the show the user booked. Leaving it empty beats a wrong date.
+    const perfs = pairPerformances(dates, times)
+      .filter((p) => p.date >= todayStr && !(isMovie && !p.time))
+      .slice(0, MAX_PERFORMANCES);
     if (perfs.length === 1) {
       ev.date = { value: perfs[0].date, source: "text", confidence: "verify" };
       if (perfs[0].time) ev.time = { value: perfs[0].time, source: "text", confidence: "verify" };
@@ -397,8 +404,7 @@ export function applyPerformances(
   confidence: "detected" | "verify" = "detected",
 ): void {
   if (perfs.length === 0) return;
-  const today = new Date();
-  const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
+  const todayStr = localDateStr(new Date());
   // Hide performances already in the past when there are future ones.
   const future = perfs.filter((p) => p.date >= todayStr);
   const list = future.length ? future : perfs;
@@ -661,4 +667,9 @@ function looksJsRendered($: CheerioAPI, text: string): boolean {
     /enable javascript|javascript is (?:required|disabled)|יש לאפשר javascript/i.test(text) ||
     ($("#root, #app, #__next, [ng-app], app-root").length > 0 && text.length < 1500)
   );
+}
+
+/** Local YYYY-MM-DD (never toISOString — it shifts to UTC). */
+function localDateStr(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }

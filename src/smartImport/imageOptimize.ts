@@ -2,8 +2,11 @@
 // bytes decode as an image, downsizes to a sensible poster size and re-encodes
 // as JPEG. Free, no dependencies; keeps Storage usage and bandwidth low.
 
+import { POSTER_MAX_EDGE } from "../../supabase/functions/_shared/smart-import/config";
+
 export const MAX_INPUT_BYTES = 15 * 1024 * 1024;
-const MAX_EDGE = 1600;
+// Stored posters are capped at 1200px on the longest edge (config.ts).
+const MAX_EDGE = POSTER_MAX_EDGE;
 const QUALITY = 0.85;
 const ACCEPTED = /^image\/(jpeg|png|webp|gif|avif|heic|heif)$/i;
 

@@ -3,8 +3,6 @@
 
 export type ImageMime = "image/jpeg" | "image/png" | "image/gif" | "image/webp" | "image/avif";
 
-export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
-
 export function sniffImage(b: Uint8Array): ImageMime | null {
   if (b.length < 12) return null;
   if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "image/jpeg";

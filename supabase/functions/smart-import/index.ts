@@ -15,6 +15,7 @@
 import { createClient } from "@supabase/supabase-js";
 import { errorResult, handleSmartImport, LIMITS, type HandlerResult } from "../_shared/smart-import/handler.ts";
 import { denoNet } from "./denoNet.ts";
+import { resolveImageMaxBytes } from "../_shared/smart-import/config.ts";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -74,6 +75,8 @@ Deno.serve(async (req) => {
 
   const result = await handleSmartImport(body, {
     net: denoNet,
+    // Optional secret override, clamped to a hard ceiling (config.ts).
+    imageMaxBytes: resolveImageMaxBytes(Deno.env.get("SMART_IMPORT_IMAGE_MAX_BYTES")),
     consumeQuota: async (kind) => {
       const { data, error } = await sb.rpc("consume_smart_import_quota", { p_kind: kind });
       if (error) throw error; // → not_configured (migration not applied): fail closed

@@ -4,7 +4,8 @@
 
 import { extractFromHtml } from "./extractHtml.ts";
 import { FetchError, decodeHtml, safeFetch, type NetDeps } from "./httpClient.ts";
-import { MAX_IMAGE_BYTES, sniffImage } from "./imageCheck.ts";
+import { IMAGE_MAX_BYTES_DEFAULT, type QuotaKind } from "./config.ts";
+import { sniffImage } from "./imageCheck.ts";
 import { UrlRejectedError, validateUrl } from "./netguard.ts";
 import { ROBOTS_TOKEN, robotsAllows } from "./robots.ts";
 import type { ImportErrorCode, ImportErrorResponse, PageImportResponse } from "./types.ts";
@@ -16,7 +17,8 @@ export const LIMITS = {
   pageTimeoutMs: 9_000,
   robotsMaxBytes: 64 * 1024,
   robotsTimeoutMs: 4_000,
-  imageMaxBytes: MAX_IMAGE_BYTES,
+  /** Default only — HandlerDeps.imageMaxBytes (from config/env) wins. */
+  imageMaxBytes: IMAGE_MAX_BYTES_DEFAULT,
   imageTimeoutMs: 10_000,
   maxRedirects: 4,
   maxRequestBodyBytes: 4096,
@@ -58,12 +60,14 @@ const STATUS: Record<ImportErrorCode, number> = {
   not_configured: 503,
 };
 
-export type QuotaKind = "page" | "image";
+export type { QuotaKind };
 
 export interface HandlerDeps {
   net: NetDeps;
   /** Atomically consume one unit of the user's quota; false = over limit. */
   consumeQuota: (kind: QuotaKind) => Promise<boolean>;
+  /** Max remote poster size (bytes); see config.ts resolveImageMaxBytes. */
+  imageMaxBytes?: number;
   /** Minimal operational log — never receives page content or full URLs. */
   log?: (event: string, meta: Record<string, string | number>) => void;
   today?: Date;
@@ -166,7 +170,7 @@ async function robotsPermit(url: URL, deps: HandlerDeps): Promise<"allowed" | "d
 async function fetchImage(url: URL, deps: HandlerDeps): Promise<HandlerResult> {
   const res = await safeFetch(url.href, {
     deps: deps.net,
-    maxBytes: LIMITS.imageMaxBytes,
+    maxBytes: deps.imageMaxBytes ?? LIMITS.imageMaxBytes,
     timeoutMs: LIMITS.imageTimeoutMs,
     maxRedirects: LIMITS.maxRedirects,
     accept: "image/avif,image/webp,image/png,image/jpeg,image/gif;q=0.9",

@@ -14,21 +14,23 @@ import {
   type QuotaKind,
 } from "../supabase/functions/_shared/smart-import/handler.ts";
 import { nodeNetDeps } from "./nodeNet.ts";
+import { QUOTA_DEFAULTS, resolveImageMaxBytes } from "../supabase/functions/_shared/smart-import/config.ts";
 
-/** Dev-only fallback when the quota RPC isn't installed yet (same limits). */
+/**
+ * Dev-only fallback when the quota RPC isn't installed (local testing without
+ * touching the database). Same defaults as the SQL migration (config.ts).
+ */
 const devUsage = new Map<string, number[]>();
-const DEV_LIMITS: Record<QuotaKind, { hour: number; day: number }> = {
-  page: { hour: 10, day: 30 },
-  image: { hour: 20, day: 60 },
-};
 function devQuota(userId: string, kind: QuotaKind): boolean {
-  const key = `${userId}:${kind}`;
   const now = Date.now();
-  const list = (devUsage.get(key) ?? []).filter((t) => now - t < 86_400_000);
-  const lastHour = list.filter((t) => now - t < 3_600_000).length;
-  if (lastHour >= DEV_LIMITS[kind].hour || list.length >= DEV_LIMITS[kind].day) return false;
-  list.push(now);
-  devUsage.set(key, list);
+  const recent = (key: string) => (devUsage.get(key) ?? []).filter((t) => now - t < 86_400_000);
+  const mine = recent(`${userId}:${kind}`);
+  const all = recent(`*:${kind}`);
+  const lim = QUOTA_DEFAULTS[kind];
+  const lastHour = mine.filter((t) => now - t < 3_600_000).length;
+  if (lastHour >= lim.perHour || mine.length >= lim.perDay || all.length >= lim.globalPerDay) return false;
+  devUsage.set(`${userId}:${kind}`, [...mine, now]);
+  devUsage.set(`*:${kind}`, [...all, now]);
   return true;
 }
 
@@ -97,6 +99,7 @@ export function smartImportDevPlugin(env: Record<string, string>): Plugin {
 
         const result = await handleSmartImport(body, {
           net: nodeNetDeps,
+          imageMaxBytes: resolveImageMaxBytes(env.SMART_IMPORT_IMAGE_MAX_BYTES),
           consumeQuota: async (kind) => {
             const rpc = await sb.rpc("consume_smart_import_quota", { p_kind: kind });
             if (!rpc.error) return rpc.data === true;
