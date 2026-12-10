@@ -53,6 +53,39 @@ Never invented: price paid (advertised price is only shown as a hint), ticket
 count, seats, or which performance was bought (2+ performances ⇒ picker, date
 left empty until chosen). Off-quarter-hour times (e.g. 19:10) are kept as-is.
 
+## Electronic tickets (e.g. tickets.habima.co.il/edocument/…)
+
+E-ticket pages are empty JavaScript shells: the browser loads the booking afterwards from a
+same-origin JSON endpoint (`/api/edocument/<key>?id=<id>`). `privateLinks.ts` recognises the
+link; `handler.importTicket` reads that endpoint (robots.txt honoured, via `safeFetch`) and
+`edocument.ts` copies an **allow-list** of fields: show name, date/time, venue, city, address,
+ticket count, hall/row/seats, and the price when the document states it (a ₪0 subscription
+redemption is reported as such, never as a price). Barcodes, reservation identifiers, customer
+data and rotating-barcode settings are never read into the result.
+
+**Poster:** e-tickets usually have none, so `officialSites.ts` looks the show up on the venue's
+**official** site: only the show *name* is used, only the venue's public sitemap is read (no
+search engines), the slug must equal the name exactly and the page title must confirm it;
+portrait images are preferred over banners. No exact match → no poster (never a guess). The
+public show page becomes the event link; **the private ticket link is never saved** (also when
+found in pasted text), returned or logged. Currently configured: Habima.
+
+Requests per e-ticket import: ticket robots.txt + document + official robots.txt + sitemap +
+show page = 5, still counted as one page import.
+
+**No headless browser:** Playwright/Chromium can't run on Supabase Edge Functions; it would need a
+separate paid server, and a browser executing page scripts makes its own network requests outside
+the pinned-IP SSRF guard. Not needed here, since the data endpoint the page itself uses is enough.
+
+## Ticket PDFs (on-device)
+
+Text import has “העלאת כרטיס PDF”: pdf.js (Apache-2.0, legacy build for older iPhones) extracts
+the text **in the browser** — the file is never uploaded — into the text box for the user to
+review, then the usual local parser runs. Hebrew stored in visual order (which pdf.js returns
+reversed) is detected via final letters (ם ן ץ ף ך) and restored. Scanned/image-only PDFs have no
+text: there is no OCR (it would need a large model or a paid service) — the user is told to type
+the details. pdf.js (~1.8 MB) is lazy-loaded and excluded from the PWA precache.
+
 ## Security
 
 - **Auth:** Supabase gateway JWT check + `auth.getUser()` in the function. No service-role key anywhere.

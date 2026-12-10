@@ -40,6 +40,9 @@ export default defineConfig(({ mode }) => ({
       },
       workbox: {
         globPatterns: ["**/*.{js,css,html,png,jpg,svg,woff2}"],
+        // pdf.js is loaded only when a ticket PDF is chosen — don't make every
+        // install download it.
+        globIgnores: ["**/pdf-*.js", "**/pdf.worker*"],
         navigateFallback: "index.html",
       },
     }),

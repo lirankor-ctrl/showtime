@@ -9,6 +9,7 @@ import type {
   Performance,
   PosterCandidate,
 } from "../../supabase/functions/_shared/smart-import/types";
+import { isPrivateTicketUrl } from "../../supabase/functions/_shared/smart-import/privateLinks";
 import type { NewEventInput } from "../store/AppStore";
 import type { CategoryId } from "../types";
 
@@ -58,6 +59,8 @@ export const SOURCE_LABELS: Record<FieldSource, string> = {
   adapter: "זיהוי לפי האתר",
   text: "ניתוח הטקסט",
   url: "הקישור",
+  ticket: "הכרטיס האלקטרוני",
+  official: "האתר הרשמי",
 };
 
 function statusOf<T>(f: Extracted<T> | undefined, fmt: (v: T) => string = String): FieldStatus {
@@ -73,6 +76,7 @@ export function buildDraft(ev: ExtractedEvent, origin: ImportOrigin): ImportDraf
   const status: ImportDraft["status"] = {};
   const notesLines: string[] = [];
   const messages: string[] = [];
+  const publicUrl = ev.url && !isPrivateTicketUrl(ev.url.value) ? ev.url.value : undefined;
 
   const form: NewEventInput = {
     title: ev.title?.value ?? "",
@@ -83,7 +87,8 @@ export function buildDraft(ev: ExtractedEvent, origin: ImportOrigin): ImportDraf
     city: ev.city?.value ?? "",
     seats: ev.seats?.value ?? "",
     notes: "",
-    ticketUrl: ev.url?.value ?? "",
+    // A private ticket link is a bearer token for the tickets — never saved.
+    ticketUrl: publicUrl ?? "",
     ticketsCount: ev.ticketsCount?.value,
   };
 
@@ -91,7 +96,9 @@ export function buildDraft(ev: ExtractedEvent, origin: ImportOrigin): ImportDraf
   status.category = statusOf(ev.category);
   status.venue = statusOf(ev.venue);
   status.city = statusOf(ev.city);
-  status.ticketUrl = ev.url ? { state: "detected", source: ev.url.source } : { state: "missing" };
+  status.ticketUrl = publicUrl
+    ? { state: "detected", source: ev.url?.source }
+    : { state: "missing", hint: ev.url ? "קישור אישי לכרטיס אינו נשמר באירוע" : undefined };
   status.seats = statusOf(ev.seats);
   status.ticketsCount = statusOf(ev.ticketsCount);
 
@@ -116,7 +123,7 @@ export function buildDraft(ev: ExtractedEvent, origin: ImportOrigin): ImportDraf
     form.ticketPrice = Math.round((ev.totalPaid.value / ev.ticketsCount.value) * 100) / 100;
     status.ticketPrice = {
       state: "verify",
-      source: "text",
+      source: ev.totalPaid.source,
       hint: `חושב מתוך סכום כולל של ${money(ev.totalPaid.value)} ל-${ev.ticketsCount.value} כרטיסים`,
     };
   } else {

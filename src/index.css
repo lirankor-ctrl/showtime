@@ -1875,3 +1875,18 @@ code {
   color: var(--gold-soft);
   font-size: 0.8rem;
 }
+
+/* Smart Import: ticket PDF upload (text mode) */
+.import-pdf-btn {
+  margin-bottom: 4px;
+  cursor: pointer;
+}
+.import-pdf-btn.disabled {
+  opacity: 0.6;
+  pointer-events: none;
+}
+.import-pdf-note {
+  font-size: 0.78rem;
+  margin: 0 0 14px;
+  text-align: center;
+}

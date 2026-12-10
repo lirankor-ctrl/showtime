@@ -29,7 +29,14 @@ vi.mock("../../src/smartImport/api", async () => {
   };
 });
 
+const pdf = vi.hoisted(() => ({ impl: async (_f: File): Promise<string> => "" }));
+vi.mock("../../src/smartImport/pdfText", () => {
+  class PdfTextError extends Error {}
+  return { PdfTextError, extractPdfTextInBrowser: (f: File) => pdf.impl(f) };
+});
+
 import SmartImport from "../../src/pages/SmartImport";
+import { PdfTextError } from "../../src/smartImport/pdfText";
 import NewEventChooser from "../../src/pages/NewEventChooser";
 import { ImportError } from "../../src/smartImport/api";
 
@@ -111,7 +118,7 @@ describe("Import from URL", () => {
     await flush();
     expect(screen.getByRole("alert").textContent).toContain("לא ניתן לקרוא את האתר באופן אוטומטי");
     expect(screen.getByRole("link", { name: "הוספה ידנית" })).toBeTruthy();
-    expect(screen.getByRole("link", { name: "ייבוא מטקסט" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "הדבקת טקסט או העלאת PDF" })).toBeTruthy();
   });
 
   it("rejects an invalid URL without calling the server", () => {
@@ -172,5 +179,78 @@ describe("Import from text", () => {
     fireEvent.change(screen.getByLabelText("טקסט ההזמנה"), { target: { value: "מה נשמע?" } });
     fireEvent.click(screen.getByRole("button", { name: "ניתוח הטקסט" }));
     expect(screen.getByRole("alert").textContent).toContain("לא זוהו פרטי אירוע בטקסט");
+  });
+});
+
+describe("Electronic tickets and ticket PDFs", () => {
+  const TICKET = "https://tickets.habima.co.il/edocument/00000000-1111-4222-8333-444444444444/?id=123456789012345";
+
+  it("a ticket PDF is read on-device into the text box, then parsed locally", async () => {
+    pdf.impl = async () => ["הצגה: החבורה", "תאריך: 28/12/2026", "שעה: 20:00", "תיאטרון הבימה"].join(String.fromCharCode(10));
+    renderPage("/events/new/import/text");
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+    expect(input.accept).toContain("pdf");
+    await act(async () => {
+      fireEvent.change(input, { target: { files: [new File(["%PDF"], "ticket.pdf", { type: "application/pdf" })] } });
+    });
+    await flush();
+    expect((screen.getByLabelText("טקסט ההזמנה") as HTMLTextAreaElement).value).toContain("החבורה");
+    fireEvent.click(screen.getByRole("button", { name: "ניתוח הטקסט" }));
+    await flush();
+    expect(importMock.mock.calls).toHaveLength(0);
+    expect(screen.getByDisplayValue("2026-12-28")).toBeTruthy();
+  });
+
+  it("shows a clear message when the PDF has no text", async () => {
+    pdf.impl = async () => {
+      throw new PdfTextError("לא נמצא טקסט בקובץ (ייתכן שזו תמונה סרוקה). אפשר להקליד את הפרטים ידנית.");
+    };
+    renderPage("/events/new/import/text");
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+    await act(async () => {
+      fireEvent.change(input, { target: { files: [new File(["x"], "scan.pdf", { type: "application/pdf" })] } });
+    });
+    await flush();
+    expect(screen.getByRole("alert").textContent).toContain("לא נמצא טקסט בקובץ");
+  });
+
+  it("an e-ticket import shows the ticket details and saves only the public show link", async () => {
+    importMock.mockResolvedValue({
+      ok: true,
+      kind: "ticket",
+      finalUrl: "https://www.habima.co.il/shows/x/",
+      notes: ["זוהה כרטיס אלקטרוני — הפרטים נלקחו מהכרטיס עצמו."],
+      event: {
+        title: { value: "החבורה", source: "ticket", confidence: "detected" },
+        date: { value: "2026-12-28", source: "ticket", confidence: "detected" },
+        time: { value: "20:00", source: "ticket", confidence: "detected" },
+        venue: { value: "תיאטרון הבימה", source: "ticket", confidence: "detected" },
+        seats: { value: "אולם מסקין · שורה 6 · מושבים 4, 5", source: "ticket", confidence: "detected" },
+        ticketsCount: { value: 2, source: "ticket", confidence: "detected" },
+        url: { value: "https://www.habima.co.il/shows/x/", source: "official", confidence: "detected" },
+        performances: [],
+        posters: [{ url: "https://www.habima.co.il/p.jpg", source: "official" }],
+      },
+    });
+    renderPage("/events/new/import/url");
+    fireEvent.change(screen.getByLabelText("קישור לאירוע"), { target: { value: TICKET } });
+    fireEvent.click(screen.getByRole("button", { name: "ייבוא פרטי האירוע" }));
+    await flush();
+    expect(screen.getByText("זוהה כרטיס אלקטרוני — הפרטים נלקחו מהכרטיס עצמו.")).toBeTruthy();
+    expect(screen.getByDisplayValue("אולם מסקין · שורה 6 · מושבים 4, 5")).toBeTruthy();
+    expect(screen.getByDisplayValue("https://www.habima.co.il/shows/x/")).toBeTruthy();
+    expect(screen.queryByDisplayValue(TICKET)).toBeNull();
+  });
+
+  it("a private ticket link found in pasted text is never put in the event link field", async () => {
+    renderPage("/events/new/import/text");
+    fireEvent.change(screen.getByLabelText("טקסט ההזמנה"), {
+      target: { value: `הכרטיסים שלך להצגה "החבורה" 28/12/2026 בשעה 20:00 ${TICKET}` },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "ניתוח הטקסט" }));
+    fireEvent.click(screen.getByRole("button", { name: "המשך בלי" }));
+    await flush();
+    expect(screen.getByText("בדיקה ואישור פרטי האירוע")).toBeTruthy();
+    expect(screen.queryByDisplayValue(TICKET)).toBeNull();
   });
 });

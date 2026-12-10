@@ -3,6 +3,7 @@ import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
 import EventForm from "./EventForm";
 import { ImportError, importFromUrl } from "../smartImport/api";
 import { buildDraft, mergeExtracted, type ImportDraft } from "../smartImport/draft";
+import { PdfTextError, extractPdfTextInBrowser } from "../smartImport/pdfText";
 import { parseEventText } from "../../supabase/functions/_shared/smart-import/textParse";
 import type { ExtractedEvent } from "../../supabase/functions/_shared/smart-import/types";
 import { normalizeUrl } from "../utils/url";
@@ -50,6 +51,7 @@ export default function SmartImport() {
   const [text, setText] = useState("");
   const [step, setStep] = useState<Step>({ kind: "input" });
   const [error, setError] = useState<{ message: string; code?: string } | null>(null);
+  const [pdfBusy, setPdfBusy] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => () => abortRef.current?.abort(), []);
@@ -117,6 +119,22 @@ export default function SmartImport() {
     else toReview(parsed, "text");
   }
 
+  async function onPdfChosen(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = ""; // allow choosing the same file again
+    if (!file) return;
+    setError(null);
+    setPdfBusy(true);
+    try {
+      // Read on this device only — the file is never uploaded.
+      setText(await extractPdfTextInBrowser(file));
+    } catch (err) {
+      setError({ message: err instanceof PdfTextError ? err.message : "לא ניתן לקרוא את קובץ ה-PDF." });
+    } finally {
+      setPdfBusy(false);
+    }
+  }
+
   async function onEnrich(parsed: ExtractedEvent, link: string) {
     const page = await fetchPage(link);
     if (page) {
@@ -140,7 +158,7 @@ export default function SmartImport() {
       <p className="muted" style={{ marginTop: 0, marginBottom: 16 }}>
         {m === "url"
           ? "הדביקו קישור לדף האירוע או לאתר הכרטיסים. נקרא את הפרטים הציבוריים מהדף, ותוכלו לבדוק אותם לפני השמירה."
-          : "הדביקו אישור הזמנה, מייל או הודעת WhatsApp. הטקסט מנותח במכשיר שלכם בלבד ואינו נשלח לשום שרת."}
+          : "הדביקו אישור הזמנה, מייל או הודעת WhatsApp, או העלו כרטיס PDF. הטקסט מנותח במכשיר שלכם בלבד ואינו נשלח לשום שרת."}
       </p>
 
       {error && (
@@ -149,7 +167,7 @@ export default function SmartImport() {
           <div className="import-fallbacks">
             {m === "url" && (
               <Link to="/events/new/import/text" replace>
-                ייבוא מטקסט
+                הדבקת טקסט או העלאת PDF
               </Link>
             )}
             <Link to="/events/new/manual" replace>
@@ -221,7 +239,12 @@ export default function SmartImport() {
               placeholder="לדוגמה: אישור הזמנה להצגה ״אמא״, יום ה׳ 25.12.2026 בשעה 20:30, תיאטרון הבימה, שורה 7 מקומות 12-13…"
             />
           </div>
-          <button type="submit" className="btn primary block" disabled={!text.trim()}>
+          <label className={`btn ghost block import-pdf-btn${pdfBusy ? " disabled" : ""}`}>
+            {pdfBusy ? "קורא את הקובץ..." : "העלאת כרטיס PDF"}
+            <input type="file" accept="application/pdf,.pdf" hidden disabled={pdfBusy} onChange={onPdfChosen} />
+          </label>
+          <p className="muted import-pdf-note">הקובץ נקרא במכשיר שלכם בלבד; הטקסט שזוהה יופיע בתיבה לבדיקה.</p>
+          <button type="submit" className="btn primary block" disabled={!text.trim() || pdfBusy}>
             ניתוח הטקסט
           </button>
         </form>

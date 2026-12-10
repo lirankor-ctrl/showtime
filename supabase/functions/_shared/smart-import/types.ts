@@ -11,7 +11,9 @@ export type FieldSource =
   | "html" // semantic HTML (h1, <time>, address…)
   | "adapter" // website-specific adapter
   | "text" // rule-based text parsing
-  | "url"; // derived from the URL itself (e.g. known venue domain)
+  | "url" // derived from the URL itself (e.g. known venue domain)
+  | "ticket" // the user's own electronic ticket document
+  | "official"; // the venue's official show page (found by exact name match)
 
 /** "detected" = explicit + reliable; "verify" = inferred or weak signal. */
 export type FieldConfidence = "detected" | "verify";
@@ -90,11 +92,15 @@ export type ImportErrorCode =
   | "not_image"
   | "invalid_image"
   | "robots_disallowed"
+  | "ticket_unavailable"
+  | "ticket_cancelled"
   | "server_error"
   | "not_configured";
 
 export interface PageImportResponse {
   ok: true;
+  /** "ticket" = a private electronic ticket (finalUrl is then the public show page or ""). */
+  kind?: "page" | "ticket";
   finalUrl: string;
   /** Short Hebrew notes about the extraction (e.g. JS-rendered page). */
   notes: string[];
