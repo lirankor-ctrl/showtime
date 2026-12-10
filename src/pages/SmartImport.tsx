@@ -1,0 +1,231 @@
+import { useEffect, useRef, useState } from "react";
+import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
+import EventForm from "./EventForm";
+import { ImportError, importFromUrl } from "../smartImport/api";
+import { buildDraft, mergeExtracted, type ImportDraft } from "../smartImport/draft";
+import { parseEventText } from "../../supabase/functions/_shared/smart-import/textParse";
+import type { ExtractedEvent } from "../../supabase/functions/_shared/smart-import/types";
+import { normalizeUrl } from "../utils/url";
+
+type Mode = "url" | "text";
+type Step =
+  | { kind: "input" }
+  | { kind: "loading" }
+  | { kind: "enrich"; parsed: ExtractedEvent; url: string }
+  | { kind: "review"; draft: ImportDraft };
+
+interface PageResult {
+  event: ExtractedEvent;
+  notes: string[];
+}
+
+const LOADING_STEPS = ["מחפש את פרטי האירוע...", "בודק את המועדים הזמינים...", "מחפש כרזה מתאימה..."];
+const MAX_TEXT = 20_000;
+
+function LoadingState({ onCancel }: { onCancel: () => void }) {
+  const [i, setI] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => setI((x) => Math.min(x + 1, LOADING_STEPS.length - 1)), 1800);
+    return () => clearInterval(t);
+  }, []);
+  return (
+    <div className="card center import-loading" role="status" aria-live="polite">
+      <div className="spinner" aria-hidden />
+      <p style={{ margin: "12px 0 16px" }}>{LOADING_STEPS[i]}</p>
+      <button type="button" className="btn ghost" onClick={onCancel}>
+        ביטול
+      </button>
+    </div>
+  );
+}
+
+function hasAnything(e: ExtractedEvent): boolean {
+  return Boolean(e.title || e.date || e.venue || e.performances.length || e.url || e.seats);
+}
+
+export default function SmartImport() {
+  const { mode } = useParams();
+  const navigate = useNavigate();
+  const [url, setUrl] = useState("");
+  const [text, setText] = useState("");
+  const [step, setStep] = useState<Step>({ kind: "input" });
+  const [error, setError] = useState<{ message: string; code?: string } | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => () => abortRef.current?.abort(), []);
+
+  if (mode !== "url" && mode !== "text") return <Navigate to="/events/new" replace />;
+  const m: Mode = mode;
+
+  function cancelLoading() {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setStep({ kind: "input" });
+  }
+
+  async function fetchPage(target: string): Promise<PageResult | null> {
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    setError(null);
+    setStep({ kind: "loading" });
+    try {
+      const res = await importFromUrl(target, ctrl.signal);
+      return { event: res.event, notes: res.notes };
+    } catch (e) {
+      if ((e as Error).name === "AbortError") return null;
+      setError(
+        e instanceof ImportError
+          ? { message: e.message, code: e.code }
+          : { message: "לא ניתן לקרוא את האתר באופן אוטומטי" },
+      );
+      setStep({ kind: "input" });
+      return null;
+    } finally {
+      if (abortRef.current === ctrl) abortRef.current = null;
+    }
+  }
+
+  function toReview(ev: ExtractedEvent, origin: Mode, notes: string[] = []) {
+    const draft = buildDraft(ev, origin);
+    draft.notes = [...notes, ...draft.notes];
+    setStep({ kind: "review", draft });
+  }
+
+  async function onImportUrl(e: React.FormEvent) {
+    e.preventDefault();
+    if (step.kind === "loading") return;
+    const normalized = normalizeUrl(url);
+    if (!normalized) {
+      setError({ message: "הקישור אינו תקין. יש להדביק קישור מלא לדף האירוע." });
+      return;
+    }
+    const page = await fetchPage(normalized);
+    if (page) toReview(page.event, "url", page.notes);
+  }
+
+  function onParseText(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    // Parsed entirely on this device — the text is never sent anywhere.
+    const parsed = parseEventText(text);
+    if (!hasAnything(parsed)) {
+      setError({ message: "לא זוהו פרטי אירוע בטקסט. אפשר לנסות טקסט אחר או להזין ידנית." });
+      return;
+    }
+    const link = parsed.url?.value ? normalizeUrl(parsed.url.value) : null;
+    if (link) setStep({ kind: "enrich", parsed, url: link });
+    else toReview(parsed, "text");
+  }
+
+  async function onEnrich(parsed: ExtractedEvent, link: string) {
+    const page = await fetchPage(link);
+    if (page) {
+      toReview(mergeExtracted(parsed, page.event), "text", page.notes);
+    } else {
+      // Page unreadable / cancelled: continue with the text alone.
+      toReview(parsed, "text");
+    }
+  }
+
+  if (step.kind === "review") {
+    return <EventForm importDraft={step.draft} onCancelImport={() => navigate("/events/new", { replace: true })} />;
+  }
+
+  return (
+    <div className="page">
+      <button className="back-link" onClick={() => navigate("/events/new")}>
+        → חזרה
+      </button>
+      <h1 style={{ marginBottom: 6 }}>{m === "url" ? "ייבוא חכם מקישור" : "ייבוא חכם מטקסט"}</h1>
+      <p className="muted" style={{ marginTop: 0, marginBottom: 16 }}>
+        {m === "url"
+          ? "הדביקו קישור לדף האירוע או לאתר הכרטיסים. נקרא את הפרטים הציבוריים מהדף, ותוכלו לבדוק אותם לפני השמירה."
+          : "הדביקו אישור הזמנה, מייל או הודעת WhatsApp. הטקסט מנותח במכשיר שלכם בלבד ואינו נשלח לשום שרת."}
+      </p>
+
+      {error && (
+        <div className="warn" role="alert">
+          {error.message}
+          <div className="import-fallbacks">
+            {m === "url" && (
+              <Link to="/events/new/import/text" replace>
+                ייבוא מטקסט
+              </Link>
+            )}
+            <Link to="/events/new/manual" replace>
+              הוספה ידנית
+            </Link>
+          </div>
+        </div>
+      )}
+
+      {step.kind === "loading" && <LoadingState onCancel={cancelLoading} />}
+
+      {step.kind === "enrich" && (
+        <div className="card">
+          <p style={{ marginTop: 0 }}>
+            נמצא בטקסט קישור לאירוע{" "}
+            <span dir="ltr" className="muted">
+              ({new URL(step.url).hostname})
+            </span>
+            . להשתמש בו כדי להשלים פרטים ולמצוא כרזה?
+          </p>
+          <p className="muted" style={{ fontSize: "0.8rem" }}>
+            רק הקישור עצמו נשלח לקריאה — לא תוכן ההודעה.
+          </p>
+          <div className="btn-row">
+            <button type="button" className="btn ghost" style={{ flex: 1 }} onClick={() => toReview(step.parsed, "text")}>
+              המשך בלי
+            </button>
+            <button type="button" className="btn primary" style={{ flex: 1 }} onClick={() => onEnrich(step.parsed, step.url)}>
+              השלמה מהקישור
+            </button>
+          </div>
+        </div>
+      )}
+
+      {step.kind === "input" && m === "url" && (
+        <form onSubmit={onImportUrl} noValidate>
+          <div className="field">
+            <label htmlFor="import-url">קישור לאירוע</label>
+            <input
+              id="import-url"
+              type="url"
+              inputMode="url"
+              dir="ltr"
+              autoComplete="off"
+              autoFocus
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+              placeholder="https://"
+            />
+          </div>
+          <button type="submit" className="btn primary block" disabled={!url.trim()}>
+            ייבוא פרטי האירוע
+          </button>
+        </form>
+      )}
+
+      {step.kind === "input" && m === "text" && (
+        <form onSubmit={onParseText} noValidate>
+          <div className="field">
+            <label htmlFor="import-text">טקסט ההזמנה</label>
+            <textarea
+              id="import-text"
+              dir="auto"
+              rows={9}
+              maxLength={MAX_TEXT}
+              autoFocus
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              placeholder="לדוגמה: אישור הזמנה להצגה ״אמא״, יום ה׳ 25.12.2026 בשעה 20:30, תיאטרון הבימה, שורה 7 מקומות 12-13…"
+            />
+          </div>
+          <button type="submit" className="btn primary block" disabled={!text.trim()}>
+            ניתוח הטקסט
+          </button>
+        </form>
+      )}
+    </div>
+  );
+}

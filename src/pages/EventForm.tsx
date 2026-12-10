@@ -8,7 +8,15 @@ import PhotoGallery from "../components/PhotoGallery";
 import PosterField from "../components/PosterField";
 import PosterDraftField from "../components/PosterDraftField";
 import TimeSelect from "../components/TimeSelect";
-import type { CategoryId } from "../types";
+import FieldNote from "../components/import/FieldNote";
+import PerformancePicker from "../components/import/PerformancePicker";
+import ImportPosterField, { type PosterChoice } from "../components/import/ImportPosterField";
+import DuplicateWarning from "../components/import/DuplicateWarning";
+import { applyPerformance, overallMessage, type FieldKey, type ImportDraft } from "../smartImport/draft";
+import { findPossibleDuplicates } from "../smartImport/duplicates";
+import { resolvePosterFile } from "../smartImport/posterFile";
+import type { Performance } from "../../supabase/functions/_shared/smart-import/types";
+import type { CategoryId, ShowEvent } from "../types";
 
 const empty: NewEventInput = {
   title: "",
@@ -21,37 +29,73 @@ const empty: NewEventInput = {
   notes: "",
 };
 
-export default function EventForm() {
+interface Props {
+  /** Smart Import: pre-filled draft → this form becomes the review screen. */
+  importDraft?: ImportDraft;
+  onCancelImport?: () => void;
+}
+
+export default function EventForm({ importDraft, onCancelImport }: Props = {}) {
   const { id } = useParams();
   const navigate = useNavigate();
   const { events, subscriptions, saveEvent, setEventPoster } = useApp();
-  const editing = Boolean(id);
+  const editing = Boolean(id) && !importDraft;
+  const importing = Boolean(importDraft);
 
-  const [form, setForm] = useState<NewEventInput>(empty);
+  const [form, setForm] = useState<NewEventInput>(importDraft?.form ?? empty);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   // New events only: the poster picked before the event exists (uploaded after create).
   const [posterFile, setPosterFile] = useState<File | null>(null);
   const loadedRef = useRef(false);
 
+  // Smart Import review state.
+  const [touched, setTouched] = useState<Set<FieldKey>>(new Set());
+  const [perf, setPerf] = useState<Performance | null>(null);
+  const [posterChoice, setPosterChoice] = useState<PosterChoice | null>(
+    importDraft?.posters[0] ? { kind: "remote", url: importDraft.posters[0].url } : null,
+  );
+  const [duplicates, setDuplicates] = useState<ShowEvent[] | null>(null);
+  const dupConfirmedRef = useRef(false);
+
   // Load the existing event once it's available — but only once, so unsaved
   // edits aren't wiped when the store reloads (e.g. after a poster change).
   useEffect(() => {
-    if (id && !loadedRef.current) {
+    if (editing && id && !loadedRef.current) {
       const found = events.find((e) => e.id === id);
       if (found) {
         setForm({ ...found });
         loadedRef.current = true;
       }
     }
-  }, [id, events]);
+  }, [editing, id, events]);
 
   function set<K extends keyof NewEventInput>(key: K, value: NewEventInput[K]) {
     setForm((f) => ({ ...f, [key]: value }));
+    if (importing) setTouched((t) => new Set(t).add(key as FieldKey));
+    setDuplicates(null);
+  }
+
+  /** Review-screen status line for a field (hidden once the user edits it). */
+  function note(key: FieldKey) {
+    if (!importDraft || touched.has(key)) return null;
+    return (
+      <FieldNote
+        status={importDraft.status[key]}
+        onPick={(v) => set(key as keyof NewEventInput, v as never)}
+      />
+    );
+  }
+
+  function choosePerformance(p: Performance) {
+    setPerf(p);
+    setForm((f) => applyPerformance(f, p));
+    setTouched((t) => new Set([...t, "date", "time"] as FieldKey[]));
+    setDuplicates(null);
   }
 
   // Memory fields appear for past dates or events already moved to the archive.
-  const isPastEvent = form.date < todayStr() || Boolean(form.archived);
+  const isPastEvent = (Boolean(form.date) && form.date < todayStr()) || Boolean(form.archived);
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -60,6 +104,32 @@ export default function EventForm() {
       setError("יש להזין שם לאירוע");
       return;
     }
+    if (importing && !form.date) {
+      setError(
+        importDraft!.performances.length > 1 && !perf
+          ? "יש לבחור את המועד שלכם מתוך רשימת המועדים"
+          : "לא נמצא תאריך מדויק — יש להזין תאריך לאירוע",
+      );
+      return;
+    }
+    // Imported events: warn about a likely duplicate before writing anything.
+    if (importing && !dupConfirmedRef.current) {
+      const matches = findPossibleDuplicates(events, {
+        title: form.title,
+        date: form.date,
+        time: form.time,
+        venue: form.venue,
+        ticketUrl: form.ticketUrl,
+      });
+      if (matches.length) {
+        setDuplicates(matches);
+        return;
+      }
+    }
+    await save();
+  }
+
+  async function save() {
     // Normalize empty numeric/text fields so we don't store empty strings.
     const payload: NewEventInput = {
       ...form,
@@ -80,6 +150,9 @@ export default function EventForm() {
     } catch (err) {
       // Nothing was created — keep the form (and picked poster) for a retry.
       setError(err instanceof Error ? err.message : "שמירת האירוע נכשלה");
+      // A retry re-runs the duplicate check, which also catches the rare case
+      // where the insert reached the server but the response was lost.
+      dupConfirmedRef.current = false;
       setBusy(false);
       return;
     }
@@ -87,35 +160,75 @@ export default function EventForm() {
     // The event exists now; a poster failure must not be reported as a
     // failed save (a retry would create a duplicate event).
     let posterFailed = false;
-    if (!editing && posterFile) {
+    const pendingPoster = importing ? posterChoice : posterFile;
+    if (!editing && pendingPoster) {
       try {
-        await setEventPoster(savedId, posterFile);
+        const file = importing ? await resolvePosterFile(pendingPoster as PosterChoice) : (pendingPoster as File);
+        await setEventPoster(savedId, file);
       } catch (err) {
         console.error("[SHOW TIME] העלאת הכרזה נכשלה:", err);
         posterFailed = true;
       }
     }
-    navigate(`/events/${savedId}`, posterFailed ? { state: { posterFailed } } : undefined);
+    navigate(`/events/${savedId}`, {
+      replace: importing,
+      ...(posterFailed ? { state: { posterFailed } } : {}),
+    });
   }
+
+  const banner = importDraft ? overallMessage(importDraft) : null;
+  const submitLabel = busy
+    ? (importing ? posterChoice : posterFile) && !editing
+      ? "שומר ומעלה כרזה…"
+      : "שומר…"
+    : importing
+      ? "אישור ושמירת האירוע"
+      : editing
+        ? "שמירת שינויים"
+        : "הוספת האירוע";
 
   return (
     <div className="page">
-      <button className="back-link" onClick={() => navigate(-1)}>
+      <button className="back-link" onClick={() => (onCancelImport ? onCancelImport() : navigate(-1))}>
         → חזרה
       </button>
-      <h1 style={{ marginBottom: 18 }}>{editing ? "עריכת אירוע" : "אירוע חדש"}</h1>
+      <h1 style={{ marginBottom: 18 }}>
+        {importing ? "בדיקה ואישור פרטי האירוע" : editing ? "עריכת אירוע" : "אירוע חדש"}
+      </h1>
+
+      {banner && <div className={banner.ok ? "import-banner ok" : "warn gold"}>{banner.text}</div>}
+      {importDraft?.notes
+        .filter((n) => n !== "נמצאו מספר מועדים לאירוע")
+        .map((n) => (
+          <div key={n} className="warn gold">
+            {n}
+          </div>
+        ))}
 
       {error && <div className="warn">{error}</div>}
 
       <form onSubmit={onSubmit}>
+        {importing && (
+          <div className="field">
+            <label>כרזת האירוע</label>
+            <ImportPosterField
+              candidates={importDraft!.posters}
+              value={posterChoice}
+              onChange={setPosterChoice}
+              disabled={busy}
+            />
+          </div>
+        )}
+
         <div className="field">
           <label>שם האירוע *</label>
           <input
             value={form.title}
             onChange={(e) => set("title", e.target.value)}
             placeholder="לדוגמה: אנה קרנינה"
-            autoFocus
+            autoFocus={!importing}
           />
+          {note("title")}
         </div>
 
         <div className="field">
@@ -130,16 +243,27 @@ export default function EventForm() {
               </option>
             ))}
           </select>
+          {note("category")}
         </div>
 
-        <div className="field">
-          <label>תמונת כרזה לאירוע</label>
-          {editing ? (
-            <PosterField eventId={id!} />
-          ) : (
-            <PosterDraftField file={posterFile} onChange={setPosterFile} disabled={busy} />
-          )}
-        </div>
+        {!importing && (
+          <div className="field">
+            <label>תמונת כרזה לאירוע</label>
+            {editing ? (
+              <PosterField eventId={id!} />
+            ) : (
+              <PosterDraftField file={posterFile} onChange={setPosterFile} disabled={busy} />
+            )}
+          </div>
+        )}
+
+        {importing && importDraft!.performances.length > 1 && (
+          <PerformancePicker
+            performances={importDraft!.performances}
+            selected={perf}
+            onSelect={choosePerformance}
+          />
+        )}
 
         <div className="field-row">
           <div className="field">
@@ -149,10 +273,12 @@ export default function EventForm() {
               value={form.date}
               onChange={(e) => set("date", e.target.value)}
             />
+            {note("date")}
           </div>
           <div className="field">
             <label>שעה</label>
             <TimeSelect value={form.time ?? ""} onChange={(v) => set("time", v)} />
+            {note("time")}
           </div>
         </div>
 
@@ -164,6 +290,7 @@ export default function EventForm() {
               onChange={(e) => set("venue", e.target.value)}
               placeholder="תיאטרון הקאמרי"
             />
+            {note("venue")}
           </div>
           <div className="field">
             <label>עיר</label>
@@ -172,6 +299,7 @@ export default function EventForm() {
               onChange={(e) => set("city", e.target.value)}
               placeholder="תל אביב"
             />
+            {note("city")}
           </div>
         </div>
 
@@ -182,6 +310,7 @@ export default function EventForm() {
             onChange={(e) => set("seats", e.target.value)}
             placeholder="שורה 7, מקומות 12–13"
           />
+          {importDraft?.origin === "text" && note("seats")}
         </div>
 
         <div className="field-row">
@@ -193,15 +322,18 @@ export default function EventForm() {
               value={form.ticketsCount ?? ""}
               onChange={(e) => set("ticketsCount", Number(e.target.value) || undefined)}
             />
+            {importDraft?.origin === "text" && note("ticketsCount")}
           </div>
           <div className="field">
             <label>מחיר כרטיס (₪)</label>
             <input
               type="number"
               min={0}
+              step={importing ? "any" : undefined}
               value={form.ticketPrice ?? ""}
               onChange={(e) => set("ticketPrice", Number(e.target.value) || undefined)}
             />
+            {note("ticketPrice")}
           </div>
         </div>
 
@@ -254,6 +386,7 @@ export default function EventForm() {
             onChange={(e) => set("notes", e.target.value)}
             placeholder="חניה, תזכורות, מי מגיע…"
           />
+          {note("notes")}
         </div>
 
         {/* After-the-event memory fields, shown for past dates. */}
@@ -287,9 +420,32 @@ export default function EventForm() {
           </div>
         )}
 
+        {duplicates && (
+          <DuplicateWarning
+            matches={duplicates}
+            busy={busy}
+            onCancel={() => setDuplicates(null)}
+            onContinue={() => {
+              dupConfirmedRef.current = true;
+              setDuplicates(null);
+              void save();
+            }}
+          />
+        )}
+
         <div className="btn-row" style={{ marginTop: 8 }}>
-          <button type="submit" className="btn primary block" disabled={busy}>
-            {busy ? (posterFile && !editing ? "שומר ומעלה כרזה…" : "שומר…") : editing ? "שמירת שינויים" : "הוספת האירוע"}
+          {importing && (
+            <button type="button" className="btn ghost" onClick={onCancelImport} disabled={busy}>
+              ביטול
+            </button>
+          )}
+          <button
+            type="submit"
+            className="btn primary block"
+            disabled={busy || Boolean(duplicates)}
+            style={importing ? { flex: 1 } : undefined}
+          >
+            {submitLabel}
           </button>
         </div>
       </form>

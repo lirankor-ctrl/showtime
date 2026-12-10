@@ -1,0 +1,6 @@
+{
+  "imports": {
+    "@supabase/supabase-js": "npm:@supabase/supabase-js@2.106.2",
+    "cheerio/slim": "npm:cheerio@1.2.0/slim"
+  }
+}

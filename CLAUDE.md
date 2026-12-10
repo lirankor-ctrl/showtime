@@ -14,9 +14,11 @@ npm run build      # production build to dist/ (esbuild — does NOT type-check)
 npm run typecheck  # tsc --noEmit — ALWAYS run this; build skips type-checking
 npm run preview    # serve the built dist/ (PWA + service worker active here)
 npm run icons      # regenerate public/icons/* from LOGO.jpg
+npm test           # vitest: unit, socket-level SSRF, and jsdom UI tests (tests/)
+npm run test:sites -- <url…>   # Smart Import against real pages (network)
 ```
 
-No test runner is configured. `tsconfig.json` is `strict` + `noUnusedLocals`/`noUnusedParameters`, so unused imports fail `typecheck` even though `build` passes.
+Tests live in `tests/` (UI tests opt into jsdom via `// @vitest-environment jsdom`). `tsconfig.json` is `strict` + `noUnusedLocals`/`noUnusedParameters`, so unused imports fail `typecheck` even though `build` passes.
 
 ## Supabase setup
 
@@ -54,6 +56,10 @@ Private Storage bucket `event-photos`, path `user_id/event_id/file` (the first p
 ### Migration & backup
 
 `utils/migration.ts` + `components/MigrationPrompt.tsx`: after login, if legacy IndexedDB data exists and the per-user `show-time:migrated:<uid>` flag isn't set, it offers the Hebrew prompt and uploads events/subscriptions/photos, remapping ids. The flag (set on success **and** on decline) prevents duplicates. `utils/backup.ts` is the optional JSON export/import (events + subscriptions only; photos live in Storage).
+
+### Smart Event Import
+
+See `docs/SMART_IMPORT.md`. `/events/new` is now a chooser (manual → `/events/new/manual`, import → `/events/new/import/:mode`). The review screen is `EventForm` with an `importDraft` prop — saves still go through `AppStore.saveEvent`. Server code is shared between the Supabase Edge Function (`supabase/functions/smart-import`, Deno) and the dev-only Vite middleware (`server/`, Node) via `supabase/functions/_shared/smart-import/`: keep that folder free of Node/Deno-specific APIs and use `.ts` import extensions (Deno requires them); no TS parameter properties/enums (Node type-stripping runs it in `test:sites`). Outbound fetches MUST go through `safeFetch` (pinned-IP SSRF guard) — never `fetch()`. Pasted booking text is parsed client-side only (`textParse.ts`); never send it to the server.
 
 ## Conventions
 

@@ -1,15 +1,18 @@
-import { defineConfig } from "vite";
+import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
 import { VitePWA } from "vite-plugin-pwa";
+import { smartImportDevPlugin } from "./server/devSmartImport.ts";
 
 // SHOW TIME — Hebrew RTL PWA for tracking cultural events.
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   // Expose NEXT_PUBLIC_* (alongside VITE_*) to the client. Only the Supabase
   // URL + anon key use this prefix; the service_role key must never be named
   // with an exposed prefix, so it can never leak into the browser bundle.
   envPrefix: ["VITE_", "NEXT_PUBLIC_"],
   plugins: [
     react(),
+    // Dev-only: local /api/smart-import (production uses the Supabase Edge Function).
+    smartImportDevPlugin(loadEnv(mode, process.cwd(), "NEXT_PUBLIC_")),
     VitePWA({
       registerType: "autoUpdate",
       includeAssets: ["icons/apple-touch-icon.png", "LOGO.jpg"],
@@ -41,4 +44,4 @@ export default defineConfig({
       },
     }),
   ],
-});
+}));

@@ -7,6 +7,8 @@ import Home from "./pages/Home";
 import CalendarPage from "./pages/CalendarPage";
 import EventsList from "./pages/EventsList";
 import EventForm from "./pages/EventForm";
+import NewEventChooser from "./pages/NewEventChooser";
+import SmartImport from "./pages/SmartImport";
 import EventDetail from "./pages/EventDetail";
 import EventComplete from "./pages/EventComplete";
 import Discover from "./pages/Discover";
@@ -69,7 +71,9 @@ export default function App() {
               <Route path="/" element={<Home />} />
               <Route path="/calendar" element={<CalendarPage />} />
               <Route path="/events" element={<EventsList />} />
-              <Route path="/events/new" element={<EventForm />} />
+              <Route path="/events/new" element={<NewEventChooser />} />
+              <Route path="/events/new/manual" element={<EventForm />} />
+              <Route path="/events/new/import/:mode" element={<SmartImport />} />
               <Route path="/events/:id" element={<EventDetail />} />
               <Route path="/events/:id/edit" element={<EventForm />} />
               <Route path="/events/:id/complete" element={<EventComplete />} />
