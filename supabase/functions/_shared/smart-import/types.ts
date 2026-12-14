@@ -107,6 +107,12 @@ export interface PageImportResponse {
   event: ExtractedEvent;
 }
 
+/** mode "films": a cinema chain's official film list (matched on the device). */
+export interface FilmsResponse {
+  ok: true;
+  films: Array<{ name: string; year?: string; poster?: string; url?: string }>;
+}
+
 export interface ImportErrorResponse {
   ok: false;
   code: ImportErrorCode;

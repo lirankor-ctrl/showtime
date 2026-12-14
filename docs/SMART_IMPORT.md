@@ -32,10 +32,10 @@ Add Event (/events/new) → NewEventChooser
 
 | Area | Path |
 |---|---|
-| Shared server core (Deno + Node) | `supabase/functions/_shared/smart-import/` — `netguard.ts` (SSRF rules), `httpClient.ts` (pinned-IP HTTP/1.1 client), `extractHtml.ts`, `adapters.ts`, `textParse.ts`, `sanitize.ts`, `robots.ts`, `imageCheck.ts`, `handler.ts`, `types.ts` |
+| Shared server core (Deno + Node) | `supabase/functions/_shared/smart-import/` — `netguard.ts` (SSRF rules), `httpClient.ts` (pinned-IP HTTP/1.1 client), `extractHtml.ts`, `adapters.ts`, `textParse.ts`, `ticketFields.ts`, `cinemas.ts`, `officialFilms.ts`, `sanitize.ts`, `robots.ts`, `imageCheck.ts`, `handler.ts`, `types.ts` |
 | Edge Function (production) | `supabase/functions/smart-import/index.ts`, `denoNet.ts`, `deno.json` |
 | Local dev endpoint | `server/devSmartImport.ts` (Vite plugin, `npm run dev` only), `server/nodeNet.ts` |
-| Client | `src/smartImport/` (`api.ts`, `draft.ts`, `duplicates.ts`, `imageOptimize.ts`, `posterFile.ts`), `src/pages/NewEventChooser.tsx`, `src/pages/SmartImport.tsx`, `src/components/import/*` |
+| Client | `src/smartImport/` (`api.ts`, `draft.ts`, `duplicates.ts`, `imageOptimize.ts`, `posterFile.ts`, `posterSave.ts`, `posterErrors.ts`, `pendingPoster.ts`), `src/components/PosterRecovery.tsx`, `src/pages/NewEventChooser.tsx`, `src/pages/SmartImport.tsx`, `src/components/import/*` |
 | DB | `supabase/migrations/20261210_smart_import_quota.sql` (also mirrored in `schema.sql`) |
 | Tests | `tests/**` (`npm test`), real sites: `npm run test:sites -- <url…>` |
 
@@ -91,6 +91,52 @@ review, then the usual local parser runs. Hebrew stored in visual order (which p
 reversed) is detected via final letters (ם ן ץ ף ך) and restored. Scanned/image-only PDFs have no
 text: there is no OCR (it would need a large model or a paid service) — the user is told to type
 the details. pdf.js (~1.8 MB) is lazy-loaded and excluded from the PWA precache.
+Runs separated by a wide gap (> ~12 characters: a column break) are joined with a **tab**, so
+one column's value is never glued to the other column's label.
+
+## Cinema tickets & labelled fields
+
+`ticketFields.ts` reads labelled fields ("שם הסרט:", "Movie title:", "אולם", "שורה", "כיסא",
+"שם הלקוח:", …) in the layouts PDF extraction produces for RTL documents: label→value,
+mirrored value→label (`אני רוקי :שם הסרט`), label alone with the value on the next line or in
+the same column of the next row, several pairs per line, and label rows over value rows (tables).
+
+**The title is never the customer's name:** names under customer labels and in greetings
+("שלום …", "Dear …") are collected and any title candidate equal to / contained in them is
+rejected, as are codes, dates, prices, contact details, cinema/venue names and boilerplate. If a
+customer label has lost its value (displaced layout), a title from across a column gap is
+skipped and any title is marked "יש לוודא". No reliable title → the field stays empty and the
+review screen asks for it. `cinemas.ts` recognises Planet / Yes Planet, Cinema City, HOT
+Cinema, Lev, Rav-Hen, Movieland, Globus Max and cinematheques (chain + branch as written → venue,
+branch → city); a movie label or a cinema ⇒ category "סרט".
+
+### Official movie posters (Planet)
+
+`officialFilms.ts`: for a cinema whose chain publishes a film list (currently **Planet** —
+`planetcinema.co.il`'s public `/il/data-api-service/…/films` JSON, the data its own homepage
+uses; robots.txt honoured), the app requests `{ mode: "films", chain }` — **only the chain id,
+nothing from the ticket** — and matches the ticket's title against the list **on the device**
+(exact name; version words like מדובב/3D/IMAX ignored; release year breaks ties; ambiguous →
+no match). A match confirms the title and puts the cinema's official poster first; if the parsed
+title doesn't match but exactly one film's name appears on the ticket, that name is offered (the
+parsed value stays as a one-tap alternative). Counted as one page import. Site-wide images
+(logos, `cinema_card`, share cards, placeholders) are never offered as posters.
+
+## Saving the poster (after approval)
+
+`posterSave.ts#savePosterForEvent`: download through the proxy → validate + resize/re-encode in
+the browser (≤ 1200 px, JPEG) → upload to Storage → link the path to the event
+(`AppStore.setEventPoster`: upload **then** link **then** delete old files — a failure never
+leaves the event pointing at a deleted image, and an unlinked upload is removed).
+
+- The default suggestion failing → the other suggestions are tried in order and the event page
+  says a different poster was saved. A poster the **user picked** is never swapped.
+- Any failure keeps the event and the choice (`pendingPoster.ts`; public URL in localStorage,
+  a downloaded/own file in memory). The event page shows `PosterRecovery`: the exact reason
+  (too large, site refuses, quota, timeout, invalid image, Storage upload…), **ניסיון חוזר**
+  (an upload failure retries without downloading again), the other suggestions, upload from
+  the device, or "ללא כרזה". Nothing is re-imported or recreated.
+- The proxy now prefers WebP/JPEG/PNG over AVIF (older iPhones can't re-encode AVIF).
 
 ## Security
 

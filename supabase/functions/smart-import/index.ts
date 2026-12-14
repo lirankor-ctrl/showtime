@@ -37,7 +37,7 @@ function toResponse(r: HandlerResult): Response {
       },
     });
   }
-  return new Response(JSON.stringify(r.json), {
+  return new Response(JSON.stringify("films" in r ? r.films : r.json), {
     status: r.status,
     headers: { ...CORS, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
   });

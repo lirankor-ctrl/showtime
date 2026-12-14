@@ -14,7 +14,7 @@ import ImportPosterField, { type PosterChoice } from "../components/import/Impor
 import DuplicateWarning from "../components/import/DuplicateWarning";
 import { applyPerformance, overallMessage, type FieldKey, type ImportDraft } from "../smartImport/draft";
 import { findPossibleDuplicates } from "../smartImport/duplicates";
-import { resolvePosterFile } from "../smartImport/posterFile";
+import { savePosterForEvent } from "../smartImport/posterSave";
 import type { Performance } from "../../supabase/functions/_shared/smart-import/types";
 import type { CategoryId, ShowEvent } from "../types";
 
@@ -55,6 +55,8 @@ export default function EventForm({ importDraft, onCancelImport }: Props = {}) {
   const [posterChoice, setPosterChoice] = useState<PosterChoice | null>(
     importDraft?.posters[0] ? { kind: "remote", url: importDraft.posters[0].url } : null,
   );
+  /** The user picked a poster themselves (never swapped automatically). */
+  const [posterPicked, setPosterPicked] = useState(false);
   const [duplicates, setDuplicates] = useState<ShowEvent[] | null>(null);
   const dupConfirmedRef = useRef(false);
 
@@ -161,22 +163,24 @@ export default function EventForm({ importDraft, onCancelImport }: Props = {}) {
     }
 
     // The event exists now; a poster failure must not be reported as a
-    // failed save (a retry would create a duplicate event).
-    let posterFailed = false;
-    const pendingPoster = importing ? posterChoice : posterFile;
-    if (!editing && pendingPoster) {
-      try {
-        const file = importing ? await resolvePosterFile(pendingPoster as PosterChoice) : (pendingPoster as File);
-        await setEventPoster(savedId, file);
-      } catch (err) {
-        console.error("[SHOW TIME] העלאת הכרזה נכשלה:", err);
-        posterFailed = true;
-      }
+    // failed save (a retry would create a duplicate event). The chosen poster
+    // is kept for retry on the event page (savePosterForEvent → pendingPoster).
+    let state: { posterFailed: true } | { posterSubstituted: true } | undefined;
+    const choice: PosterChoice | null = importing ? posterChoice : posterFile ? { kind: "file", file: posterFile } : null;
+    if (!editing && choice) {
+      const result = await savePosterForEvent(savedId, choice, {
+        candidates: importing ? importDraft!.posters : [],
+        // Only the default suggestion may be swapped for another suggestion.
+        allowFallback: importing && !posterPicked,
+        file: importing ? undefined : posterFile ?? undefined,
+        setEventPoster,
+      });
+      if (!result.ok) {
+        console.error(`[SHOW TIME] הכרזה לא נשמרה (${result.stage}): ${result.message}`);
+        state = { posterFailed: true };
+      } else if (result.fellBack) state = { posterSubstituted: true };
     }
-    navigate(`/events/${savedId}`, {
-      replace: importing,
-      ...(posterFailed ? { state: { posterFailed } } : {}),
-    });
+    navigate(`/events/${savedId}`, { replace: importing, ...(state ? { state } : {}) });
   }
 
   const banner = importDraft ? overallMessage(importDraft) : null;
@@ -217,7 +221,11 @@ export default function EventForm({ importDraft, onCancelImport }: Props = {}) {
             <ImportPosterField
               candidates={importDraft!.posters}
               value={posterChoice}
-              onChange={setPosterChoice}
+              onChange={(v) => {
+                setPosterChoice(v);
+                setPosterPicked(true);
+              }}
+              onAutoReplace={setPosterChoice}
               disabled={busy}
             />
           </div>

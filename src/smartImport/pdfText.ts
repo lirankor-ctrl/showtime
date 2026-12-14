@@ -72,12 +72,28 @@ export function itemsToLines(input: TextItemLike[]): string[] {
     const text = line.map((i) => i.str).join(" ");
     const rtl = (text.match(HEBREW)?.length ?? 0) > (text.match(LATIN)?.length ?? 0);
     const ordered = [...line].sort((a, b) => (rtl ? b.transform[4] - a.transform[4] : a.transform[4] - b.transform[4]));
-    return ordered
-      .map((i) => i.str.trim())
-      .join(" ")
-      .replace(/\s+/g, " ")
-      .trim();
+    let out = "";
+    ordered.forEach((it, i) => {
+      const s = it.str.replace(/\s+/g, " ").trim();
+      if (!s) return;
+      out += i === 0 || !out ? s : `${isColumnGap(ordered[i - 1], it, rtl) ? "\t" : " "}${s}`;
+    });
+    return out.trim();
   });
+}
+
+/**
+ * A gap wider than ~12 characters between two runs on one row is a column
+ * break (e.g. the customer block beside the movie block), not a word space.
+ * It becomes a tab so the parser never glues one column's value to the
+ * other column's label.
+ */
+function isColumnGap(prev: TextItemLike, cur: TextItemLike, rtl: boolean): boolean {
+  const left = rtl ? cur : prev;
+  const right = rtl ? prev : cur;
+  const gap = right.transform[4] - (left.transform[4] + left.width);
+  const charW = (prev.width + cur.width) / Math.max(1, prev.str.length + cur.str.length);
+  return gap > Math.max(100, charW * 12);
 }
 
 export async function extractPdfText(data: Uint8Array, lib: PdfLib): Promise<string> {

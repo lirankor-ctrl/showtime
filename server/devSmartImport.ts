@@ -45,7 +45,7 @@ function send(res: ServerResponse, r: HandlerResult): void {
     return;
   }
   res.writeHead(r.status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
-  res.end(JSON.stringify(r.json));
+  res.end(JSON.stringify("films" in r ? r.films : r.json));
 }
 
 function readBody(req: IncomingMessage): Promise<string | null> {

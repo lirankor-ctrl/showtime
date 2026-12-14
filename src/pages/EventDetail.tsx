@@ -4,6 +4,7 @@ import { useApp } from "../store/AppStore";
 import CategoryBadge from "../components/CategoryBadge";
 import RatingStars from "../components/RatingStars";
 import PhotoGallery from "../components/PhotoGallery";
+import PosterRecovery from "../components/PosterRecovery";
 import { useToast } from "../components/useToast";
 import { formatDateTime, countdownLabel } from "../utils/dates";
 import { isMemory, canComplete } from "../utils/eventStatus";
@@ -13,10 +14,11 @@ export default function EventDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
-  // Set by EventForm when the event was created but its poster upload failed.
-  const posterFailed = Boolean(
-    (location.state as { posterFailed?: boolean } | null)?.posterFailed,
-  );
+  // Set by EventForm when the event was created but its poster wasn't saved
+  // (or another suggested poster was saved instead of the default one).
+  const navState = location.state as { posterFailed?: boolean; posterSubstituted?: boolean } | null;
+  const posterFailed = Boolean(navState?.posterFailed);
+  const posterSubstituted = Boolean(navState?.posterSubstituted);
   const {
     events,
     subscriptions,
@@ -152,11 +154,9 @@ export default function EventDetail() {
       </div>
       <h1 style={{ fontSize: "1.6rem", marginBottom: 14 }}>{event.title}</h1>
 
-      {posterFailed && !event.posterImagePath && (
-        <div className="warn">
-          האירוע נשמר, אך העלאת הכרזה נכשלה.{" "}
-          <Link to={`/events/${event.id}/edit`}>אפשר לנסות שוב מעמוד העריכה</Link>
-        </div>
+      {!event.posterImagePath && <PosterRecovery key={event.id} eventId={event.id} justFailed={posterFailed} />}
+      {posterSubstituted && (
+        <div className="import-banner ok">הכרזה שנבחרה לא הייתה זמינה להורדה, ולכן נשמרה הכרזה המוצעת הבאה.</div>
       )}
 
       {event.posterImagePath && posterUrls[event.id] && (

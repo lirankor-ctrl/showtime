@@ -164,6 +164,36 @@ describe("Smart Import review screen", () => {
     expect(screen.getByTestId("landing").textContent).toBe('/events/new-id|{"posterFailed":true}');
   });
 
+  const two = [
+    { url: "https://img.example.com/a.jpg", source: "official" as const },
+    { url: "https://img.example.com/b.jpg", source: "jsonld" as const },
+  ];
+
+  it("default suggestion can't be downloaded → the next suggestion is saved and the user is told", async () => {
+    resolvePoster.mockImplementation(async (c) => {
+      if (c.kind === "remote" && c.url.endsWith("a.jpg")) throw new Error("blocked");
+      return new File(["b"], "poster.jpg", { type: "image/jpeg" });
+    });
+    renderAt("/x", <EventForm importDraft={draft({ posters: two })} />);
+    submit();
+    await flush();
+    expect(resolvePoster.mock.calls.map(([c]) => (c.kind === "remote" ? c.url : "file"))).toEqual([two[0].url, two[1].url]);
+    expect(app.setEventPoster).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("landing").textContent).toBe('/events/new-id|{"posterSubstituted":true}');
+  });
+
+  it("a poster the user picked is never swapped for another one", async () => {
+    resolvePoster.mockRejectedValue(new Error("blocked"));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    renderAt("/x", <EventForm importDraft={draft({ posters: two })} />);
+    fireEvent.click(screen.getAllByRole("button", { name: "בחירת כרזה מוצעת" })[1]);
+    submit();
+    await flush();
+    expect(resolvePoster).toHaveBeenCalledTimes(1);
+    expect(resolvePoster).toHaveBeenCalledWith({ kind: "remote", url: two[1].url });
+    expect(screen.getByTestId("landing").textContent).toBe('/events/new-id|{"posterFailed":true}');
+  });
+
   it("cancelling never saves", async () => {
     const onCancel = vi.fn();
     renderAt("/x", <EventForm importDraft={draft()} onCancelImport={onCancel} />);

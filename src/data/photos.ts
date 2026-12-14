@@ -86,27 +86,38 @@ export async function deleteStorageForEvent(eventId: string): Promise<void> {
 const posterFolder = (userId: string, eventId: string) =>
   `${userId}/events/${eventId}/poster`;
 
-/** Upload (replacing any existing) the poster for an event; returns its path. */
+/**
+ * Upload a new poster file for an event; returns its path. Existing poster
+ * files are NOT touched here: the caller links the new path to the event
+ * first and only then removes the old files (removeOtherPosterFiles), so a
+ * failed upload or link never leaves the event pointing at a deleted image.
+ */
 export async function uploadEventPoster(
   userId: string,
   eventId: string,
   file: File,
 ): Promise<string> {
-  // Drop any previous poster files so we never leave orphans behind.
   const folder = posterFolder(userId, eventId);
-  const { data: existing } = await supabase.storage.from(PHOTO_BUCKET).list(folder);
-  if (existing?.length) {
-    await supabase.storage
-      .from(PHOTO_BUCKET)
-      .remove(existing.map((f) => `${folder}/${f.name}`));
-  }
-
-  const path = `${folder}/${crypto.randomUUID()}-${sanitize(file.name || "poster.jpg")}`;
+  const path = `${folder}/${randomId()}-${sanitize(file.name || "poster.jpg")}`;
   const up = await supabase.storage
     .from(PHOTO_BUCKET)
     .upload(path, file, { contentType: file.type || "image/jpeg", upsert: true });
   if (up.error) throw dbError(up.error, "העלאת הכרזה נכשלה");
   return path;
+}
+
+/** Remove an event's poster files except `keepPath` (best effort, no orphans). */
+export async function removeOtherPosterFiles(userId: string, eventId: string, keepPath: string): Promise<void> {
+  const folder = posterFolder(userId, eventId);
+  const { data: existing } = await supabase.storage.from(PHOTO_BUCKET).list(folder);
+  const stale = (existing ?? []).map((f) => `${folder}/${f.name}`).filter((p) => p !== keepPath);
+  if (stale.length) await supabase.storage.from(PHOTO_BUCKET).remove(stale);
+}
+
+/** crypto.randomUUID needs iOS 15.4+; fall back for older devices. */
+function randomId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
 /** Delete a poster storage object (no-op for empty paths). */

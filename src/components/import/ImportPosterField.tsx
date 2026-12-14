@@ -7,13 +7,15 @@ interface Props {
   candidates: PosterCandidate[];
   value: PosterChoice | null;
   onChange: (v: PosterChoice | null) => void;
+  /** A broken preview was replaced automatically (not the user's own pick). */
+  onAutoReplace?: (v: PosterChoice | null) => void;
   disabled?: boolean;
 }
 
 // Poster picker for an imported (not yet saved) event. Suggested posters are
 // previewed straight from their public URL — nothing is downloaded or stored
 // until the user approves and saves the event.
-export default function ImportPosterField({ candidates, value, onChange, disabled }: Props) {
+export default function ImportPosterField({ candidates, value, onChange, onAutoReplace, disabled }: Props) {
   const [broken, setBroken] = useState<Set<string>>(new Set());
   const [fileUrl, setFileUrl] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
@@ -34,7 +36,7 @@ export default function ImportPosterField({ candidates, value, onChange, disable
     // A suggested poster that can't load is dropped; fall to the next one.
     if (value?.kind === "remote" && value.url === url) {
       const next = usable.find((c) => c.url !== url);
-      onChange(next ? { kind: "remote", url: next.url } : null);
+      (onAutoReplace ?? onChange)(next ? { kind: "remote", url: next.url } : null);
     }
   }
 

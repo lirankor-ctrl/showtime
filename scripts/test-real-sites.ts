@@ -15,7 +15,7 @@ for (const url of urls) {
   const started = Date.now();
   const r = await handleSmartImport({ mode: "page", url }, { net: nodeNetDeps, consumeQuota: async () => true });
   const ms = Date.now() - started;
-  if ("binary" in r) continue;
+  if (!("json" in r)) continue;
   const j = r.json;
   if (!j.ok) {
     console.log(`\n✗ ${url}\n  ${r.status} ${j.code} (${ms}ms)`);

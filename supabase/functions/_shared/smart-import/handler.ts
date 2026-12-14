@@ -11,7 +11,8 @@ import { matchShowInSitemap, officialSiteFor, pageConfirmsShow, portraitFirst } 
 import { eDocumentRef } from "./privateLinks.ts";
 import { UrlRejectedError, validateUrl } from "./netguard.ts";
 import { ROBOTS_TOKEN, robotsAllows } from "./robots.ts";
-import type { ExtractedEvent, ImportErrorCode, ImportErrorResponse, PageImportResponse } from "./types.ts";
+import { FILM_LISTS, hasFilmList } from "./officialFilms.ts";
+import type { ExtractedEvent, FilmsResponse, ImportErrorCode, ImportErrorResponse, PageImportResponse } from "./types.ts";
 
 /** Documented limits (see docs/SMART_IMPORT.md). */
 export const LIMITS = {
@@ -29,6 +30,8 @@ export const LIMITS = {
   ticketMaxBytes: 256 * 1024,
   /** Official-site poster lookup (sitemap + show page): best effort, short. */
   sitemapMaxBytes: 512 * 1024,
+  /** A cinema chain's official film list (JSON, ~25 KB today). */
+  filmListMaxBytes: 512 * 1024,
   lookupTimeoutMs: 5_000,
 } as const;
 
@@ -88,6 +91,7 @@ export interface HandlerDeps {
 
 export type HandlerResult =
   | { status: number; json: PageImportResponse | ImportErrorResponse }
+  | { status: 200; films: FilmsResponse }
   | { status: 200; binary: Uint8Array; contentType: string };
 
 export function errorResult(code: ImportErrorCode): HandlerResult {
@@ -95,8 +99,9 @@ export function errorResult(code: ImportErrorCode): HandlerResult {
 }
 
 export async function handleSmartImport(body: unknown, deps: HandlerDeps): Promise<HandlerResult> {
-  const req = body as { mode?: unknown; url?: unknown } | null;
+  const req = body as { mode?: unknown; url?: unknown; chain?: unknown } | null;
   const mode = req?.mode;
+  if (mode === "films") return filmList(req?.chain, deps);
   if ((mode !== "page" && mode !== "image") || typeof req?.url !== "string") {
     return errorResult("invalid_url");
   }
@@ -282,13 +287,61 @@ async function robotsRules(origin: string, deps: HandlerDeps): Promise<"unreacha
   }
 }
 
+/**
+ * A cinema chain's official film list (names, years, poster links). Only the
+ * chain id comes from the client — never a title or anything from the ticket;
+ * matching happens on the device. Counted as one page import.
+ */
+async function filmList(chain: unknown, deps: HandlerDeps): Promise<HandlerResult> {
+  if (typeof chain !== "string" || !hasFilmList(chain)) return errorResult("invalid_url");
+  const src = FILM_LISTS[chain];
+  let allowed: boolean;
+  try {
+    allowed = await deps.consumeQuota("page");
+  } catch {
+    return errorResult("not_configured");
+  }
+  if (!allowed) return errorResult("rate_limited");
+  const url = new URL(src.path(deps.today ?? new Date()), src.origin);
+  try {
+    const robots = await robotsPermit(url, deps);
+    if (robots === "disallowed") return errorResult("robots_disallowed");
+    if (robots === "unreachable") return errorResult("blocked_by_site");
+    const res = await safeFetch(url.href, {
+      deps: deps.net,
+      maxBytes: LIMITS.filmListMaxBytes,
+      timeoutMs: LIMITS.pageTimeoutMs,
+      maxRedirects: 2,
+      accept: "application/json",
+      userAgent: USER_AGENT,
+    });
+    if ([401, 403, 407, 429, 503].includes(res.status)) return errorResult("blocked_by_site");
+    if (res.status !== 200) return errorResult("fetch_failed");
+    let json: unknown;
+    try {
+      json = JSON.parse(new TextDecoder().decode(res.body));
+    } catch {
+      return errorResult("fetch_failed");
+    }
+    const films = src.parse(json);
+    deps.log?.("smart_import_films", { chain, films: films.length });
+    return { status: 200, films: { ok: true, films } };
+  } catch (e) {
+    const code: ImportErrorCode = e instanceof FetchError ? e.code : "server_error";
+    deps.log?.("smart_import_error", { code, host: url.hostname });
+    return errorResult(code);
+  }
+}
+
 async function fetchImage(url: URL, deps: HandlerDeps): Promise<HandlerResult> {
   const res = await safeFetch(url.href, {
     deps: deps.net,
     maxBytes: deps.imageMaxBytes ?? LIMITS.imageMaxBytes,
     timeoutMs: LIMITS.imageTimeoutMs,
     maxRedirects: LIMITS.maxRedirects,
-    accept: "image/avif,image/webp,image/png,image/jpeg,image/gif;q=0.9",
+    // Formats every phone browser can decode and re-encode come first: an AVIF
+    // variant would fail on older iPhones at the resize step (canvas).
+    accept: "image/webp,image/jpeg,image/png;q=0.9,image/gif;q=0.5,image/avif;q=0.3",
     userAgent: USER_AGENT,
   });
   if ([401, 403, 407, 429, 503].includes(res.status)) return errorResult("blocked_by_site");

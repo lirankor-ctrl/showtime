@@ -6,7 +6,16 @@
 //  - on the server as the last-resort fallback for web pages.
 // No dependencies, no network. Every function is pure and unit-tested.
 
-import type { Extracted, ExtractedEvent, ImportCategory, Performance } from "./types.ts";
+import type { Extracted, ExtractedEvent, FieldConfidence, ImportCategory, Performance } from "./types.ts";
+import { findCinema } from "./cinemas.ts";
+import {
+  customerNames,
+  hasOrphanLabel,
+  isCustomerName,
+  labelledCandidates,
+  plausibleTitle,
+  seatToken,
+} from "./ticketFields.ts";
 
 // ---------------------------------------------------------------------------
 // Dates
@@ -234,7 +243,32 @@ export function findTicketCount(text: string): number | null {
 
 const SEAT_LIST = String.raw`(\d{1,4}(?:\s*(?:[-–,/]|ו-?|and|&)\s*\d{1,4})*)`;
 
-export function findSeating(text: string): string | null {
+/** Hall / row / seats read from labels (robust to mirrored RTL layouts); see ticketFields.ts. */
+export interface LabelledSeating {
+  hall?: string;
+  row?: string;
+  seats?: string;
+}
+
+const SEAT_LIST_RE = /^\d{1,4}(?:\s*(?:[-–,/]|ו-?|and|&)\s*\d{1,4})*$/i;
+
+export function labelledSeating(lines: string[]): LabelledSeating {
+  const first = (kind: "hall" | "row" | "seat", ok: (v: string) => string | null) => {
+    for (const c of labelledCandidates(lines, kind)) {
+      if (c.position !== "same") continue;
+      const v = ok(c.value);
+      if (v) return v;
+    }
+    return undefined;
+  };
+  return {
+    hall: first("hall", (v) => (/^\d{1,3}$/.test(v.trim()) ? v.trim() : null)),
+    row: first("row", seatToken),
+    seats: first("seat", (v) => (SEAT_LIST_RE.test(v.trim()) ? v.trim().replace(/\s+/g, " ") : null)),
+  };
+}
+
+export function findSeating(text: string, labels: LabelledSeating = {}): string | null {
   const parts: string[] = [];
   const section =
     /(?:אזור|גוש|יציע|מתחם|section|sector|block|area)\s*[:\-]?\s*([A-Za-zא-ת0-9]{1,12}(?:\s+(?!row\b|seats?\b|שורה|כיסא|כסא|מקום|מקומות|מושב)[A-Za-zא-ת0-9]{1,12})?)/i.exec(text);
@@ -243,9 +277,14 @@ export function findSeating(text: string): string | null {
     String.raw`(?:כיסאות|כסאות|כיסא|כסא|מושבים|מושב|מקומות|מקום|seats?)\s*(?:מס['׳]?|no\.?|numbers?|#)?\s*[:\-]?\s*` + SEAT_LIST,
     "i",
   ).exec(text);
+  // Labels win over free-text patterns: in mirrored layouts ("6 :כיסא 5 :שורה")
+  // a pattern would pair a label with its neighbour's value.
+  const rowValue = labels.row ?? row?.[1];
+  const seatValue = labels.seats ?? seats?.[1].trim().replace(/\s+/g, " ");
+  if (labels.hall) parts.push(`אולם ${labels.hall}`);
   if (section) parts.push(`אזור ${section[1].trim()}`);
-  if (row) parts.push(`שורה ${row[1]}`);
-  if (seats) parts.push(`${/[-–,/ו&]|and/.test(seats[1]) ? "מקומות" : "מקום"} ${seats[1].trim().replace(/\s+/g, " ")}`);
+  if (rowValue) parts.push(`שורה ${rowValue}`);
+  if (seatValue) parts.push(`${/[-–,/ו&]|and/.test(seatValue) ? "מקומות" : "מקום"} ${seatValue}`);
   return parts.length ? parts.join(", ") : null;
 }
 
@@ -382,7 +421,7 @@ const CATEGORY_RULES: Array<[ImportCategory, RegExp]> = [
   ["standup", /סטנד[- ]?אפ|stand[- ]?up|קומדיה\s+סטנד|comedy\s+(?:show|night)/i],
   ["festival", /פסטיבל|festival/i],
   ["lecture", /הרצאה|הרצאות|lecture|\btalk\b|(?:^|\s)כנס(?:\s|$)/i],
-  ["movie", /(?:^|[\s"(])סרט(?:[\s":)]|$)|קולנוע|הקרנה|cinema|movie|film\b|screening|סינמה סיטי|יס פלאנט|lev cinema|cinema city|yes planet/i],
+  ["movie", /(?:^|[\s"(])סרט(?:[\s":)]|$)|שם\s+הסרט|קולנוע|הקרנה|cinema|movie|film\b|screening|סינמה סיטי|פלאנט|רב[- ]?חן|מובילנד|הוט סינמה|lev cinema|cinema city|yes planet|planet cinema|rav[- ]?hen|movieland/i],
   ["classical", /קונצרט|פילהרמונית|תזמורת|סימפוני|אופרה|קאמרית|רסיטל|philharmonic|symphony|orchestra|opera|recital|concerto/i],
   ["play", /הצגה|הצגות|תיאטרון|מחזה|מחזמר|theat(?:re|er)|\bplay\b|musical/i],
   ["concert", /הופעה|הופעות|מופע|הופעת|להקה|זמר|ג['׳]אז|concert|live\s+show|\bgig\b|\btour\b|\bjazz\b|\bband\b|doors\s+open|פתיחת\s+דלתות/i],
@@ -397,19 +436,52 @@ export function inferCategory(text: string): ImportCategory | null {
 // Title
 // ---------------------------------------------------------------------------
 
-const TITLE_LABELS =
-  /(?:שם\s+(?:ה)?(?:אירוע|הצגה|מופע|הופעה|סרט)|^(?:הצגה|מופע|הופעה|אירוע|סרט|קונצרט|הרצאה)|event(?:\s+name)?|show|performance|title|movie|film)\s*:/im;
+export interface TitleResult {
+  value: string;
+  confidence: FieldConfidence;
+  /** Came from a movie-specific label ("שם הסרט", "Movie") or "לסרט …". */
+  movie: boolean;
+}
+
+/**
+ * The event / movie title. Labelled values win ("שם הסרט: …", also mirrored or
+ * on the next line), then "כרטיסים להצגה "X"" phrasing. A value is rejected if
+ * it is the customer's name (labelled or greeted), a cinema/venue, a code,
+ * date, price or boilerplate: no title is better than a wrong one.
+ */
+export function findTitleDetailed(lines: string[], text: string): TitleResult | null {
+  const customers = customerNames(lines);
+  const acceptable = (v: string) =>
+    plausibleTitle(v) && !isCustomerName(v, customers) && !findCinema([v]) && !findKnownVenue(v);
+
+  // A customer label whose value isn't beside it ("שם:" alone) means the PDF
+  // layout displaced values — the name may sit next to another label.
+  const displacedName = hasOrphanLabel(lines, "customer");
+  for (const c of labelledCandidates(lines, "title")) {
+    const v = cleanValue(c.value);
+    if (!acceptable(v)) continue;
+    if (displacedName && c.crossCell) continue;
+    const reliable = c.position === "same" && c.strong && !c.crossCell && !displacedName;
+    return { value: v, confidence: reliable ? "detected" : "verify", movie: c.movie };
+  }
+  const phrased = [
+    /(?:להצגה|למופע|להופעה|להופעת|לסרט|לאירוע|לקונצרט|להרצאה|לפסטיבל|tickets?\s+(?:for|to))\s*[:\-]?\s*["“”״']([^"“”״'\n]{2,80})["“”״']/i,
+    /(?:להצגה|למופע|להופעה|להופעת|לסרט|לקונצרט|tickets?\s+for)\s+([^\n,.!]{2,60}?)(?=\s+(?:ב-?\d|בתאריך|ביום|בשעה|באולם|בתיאטרון|בהיכל|on\b|at\b)|[,.!\n]|$)/i,
+  ];
+  for (const re of phrased) {
+    const m = re.exec(text);
+    if (m && acceptable(cleanValue(m[1]))) return { value: cleanValue(m[1]), confidence: "verify", movie: /לסרט/.test(m[0]) };
+  }
+  return null;
+}
 
 export function findTitle(lines: string[], text: string): string | null {
-  const lab = labelled(lines, TITLE_LABELS);
-  if (lab) return lab;
-  const quoted =
-    /(?:להצגה|למופע|להופעה|להופעת|לסרט|לאירוע|לקונצרט|להרצאה|לפסטיבל|tickets?\s+(?:for|to))\s*[:\-]?\s*["“”״']([^"“”״'\n]{2,80})["“”״']/i.exec(text);
-  if (quoted) return cleanValue(quoted[1]);
-  const bare =
-    /(?:להצגה|למופע|להופעה|להופעת|לסרט|לקונצרט|tickets?\s+for)\s+([^\n,.!]{2,60}?)(?=\s+(?:ב-?\d|בתאריך|ביום|בשעה|באולם|בתיאטרון|בהיכל|on\b|at\b)|[,.!\n]|$)/i.exec(text);
-  if (bare) return cleanValue(bare[1]);
-  return null;
+  return findTitleDetailed(lines, text)?.value ?? null;
+}
+
+/** The text carries a movie-title label (even if its value was unusable). */
+function hasMovieLabel(lines: string[]): boolean {
+  return /שם\s+ה?סרט|movie\s+(?:title|name)|film\s+(?:title|name)/i.test(lines.join("\n"));
 }
 
 // ---------------------------------------------------------------------------
@@ -418,7 +490,7 @@ export function findTitle(lines: string[], text: string): string | null {
 
 /** Lines that describe the purchase itself, not the event. */
 const NON_EVENT_DATE_LINE =
-  /תאריך\s+(?:ה)?(?:הזמנה|רכישה|עסקה|תשלום|הנפקה)|הוזמן\s+ב|נרכש|order\s+date|purchase(?:d)?\s+(?:on|date)|booked\s+on|issued|transaction\s+date|payment\s+date|valid\s+until|בתוקף\s+עד/i;
+  /תאריך\s+(?:ה)?(?:הזמנה|רכישה|עסקה|תשלום|הנפקה|הפקה|הדפסה)|הודפס|הופק|printed|הוזמן\s+ב|נרכש|order\s+date|purchase(?:d)?\s+(?:on|date)|booked\s+on|issued|transaction\s+date|payment\s+date|valid\s+until|בתוקף\s+עד/i;
 
 const VENUE_LABELS =
   /(?:^|\s)(?:מקום(?:\s+(?:ה)?(?:אירוע|מופע|הופעה))?|אולם|מיקום|היכל|venue|location|place|hall|theat(?:re|er)\s*name)\s*:/i;
@@ -442,8 +514,8 @@ export function parseEventText(input: string, opts: TextParseOptions = {}): Extr
   const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
   const result: ExtractedEvent = { performances: [], posters: [] };
 
-  const title = findTitle(lines, text);
-  if (title) result.title = ex(title, "verify");
+  const titleFound = findTitleDetailed(lines, text);
+  if (titleFound) result.title = ex(titleFound.value, titleFound.confidence);
 
   // Event dates: ignore lines about the purchase itself.
   const eventLines = lines.filter((l) => !NON_EVENT_DATE_LINE.test(l));
@@ -468,13 +540,16 @@ export function parseEventText(input: string, opts: TextParseOptions = {}): Extr
   }
 
   const venueLabel = labelled(lines, VENUE_LABELS);
+  const cinema = findCinema(lines);
   const known = findKnownVenue(text);
   if (venueLabel) result.venue = ex(venueLabel);
+  else if (cinema) result.venue = ex(cinema.venue, cinema.city ? "detected" : "verify");
   else if (known) result.venue = ex(known.venue, "verify");
 
   const cityLabel = labelled(lines, CITY_LABELS);
-  const city = cityLabel ?? findCity(venueLabel ?? "") ?? known?.city ?? findCity(text);
-  if (city) result.city = ex(city, cityLabel ? "detected" : "verify");
+  const venueCity = findCity(result.venue?.value ?? "");
+  const city = cityLabel ?? venueCity ?? cinema?.city ?? known?.city ?? findCity(text);
+  if (city) result.city = ex(city, cityLabel || (cinema && city === venueCity) ? "detected" : "verify");
 
   const address = labelled(lines, ADDRESS_LABELS);
   if (address) result.address = ex(address);
@@ -486,7 +561,7 @@ export function parseEventText(input: string, opts: TextParseOptions = {}): Extr
   const per = findPricePerTicket(lines);
   if (per) result.pricePerTicket = ex(per);
 
-  const seats = findSeating(text);
+  const seats = findSeating(text, labelledSeating(lines));
   if (seats) result.seats = ex(seats);
   const ref = findBookingReference(text);
   if (ref) result.bookingReference = ex(ref);
@@ -494,8 +569,12 @@ export function parseEventText(input: string, opts: TextParseOptions = {}): Extr
   const urls = findUrls(text);
   if (urls.length) result.url = ex(urls[0], "verify");
 
-  const cat = inferCategory(`${title ?? ""}\n${text}`);
-  if (cat) result.category = ex(cat, "verify");
+  // A movie-title label or a cinema chain is explicit; keywords are a guess.
+  if (titleFound?.movie || cinema || hasMovieLabel(lines)) result.category = ex("movie");
+  else {
+    const cat = inferCategory(`${titleFound?.value ?? ""}\n${text}`);
+    if (cat) result.category = ex(cat, "verify");
+  }
 
   return result;
 }

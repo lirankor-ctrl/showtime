@@ -4,6 +4,7 @@
 // on the device and never leaves it.
 
 import type {
+  FilmsResponse,
   ImportErrorResponse,
   PageImportResponse,
 } from "../../supabase/functions/_shared/smart-import/types";
@@ -30,7 +31,9 @@ export class ImportError extends Error {
 
 const GENERIC = "לא ניתן לקרוא את האתר באופן אוטומטי";
 
-async function call(body: { mode: "page" | "image"; url: string }, signal?: AbortSignal): Promise<Response> {
+type CallBody = { mode: "page" | "image"; url: string } | { mode: "films"; chain: string };
+
+async function call(body: CallBody, signal?: AbortSignal): Promise<Response> {
   const { data } = await supabase.auth.getSession();
   const token = data.session?.access_token;
   if (!token) throw new ImportError("unauthorized", "יש להתחבר מחדש כדי להשתמש בייבוא החכם.");
@@ -71,4 +74,15 @@ export async function importFromUrl(url: string, signal?: AbortSignal): Promise<
 export async function fetchRemotePoster(url: string, signal?: AbortSignal): Promise<Blob> {
   const res = await call({ mode: "image", url }, signal);
   return await res.blob();
+}
+
+/**
+ * A cinema chain's official film list (names, years, poster links). Only the
+ * chain id is sent — the ticket's title is matched on this device.
+ */
+export async function fetchCinemaFilms(chain: string, signal?: AbortSignal): Promise<FilmsResponse["films"]> {
+  const res = await call({ mode: "films", chain }, signal);
+  const json = (await res.json()) as FilmsResponse | ImportErrorResponse;
+  if (!json.ok) throw new ImportError(json.code, json.message);
+  return json.films;
 }

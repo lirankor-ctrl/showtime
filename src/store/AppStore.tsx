@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -27,8 +28,10 @@ import {
 import {
   deleteEventPoster,
   deleteStorageForEvent,
+  removeOtherPosterFiles,
   uploadEventPoster,
 } from "../data/photos";
+import { clearPending } from "../smartImport/pendingPoster";
 import { getSignedImageUrl, getSignedImageUrls } from "../lib/images";
 import {
   buildSharePayload,
@@ -88,7 +91,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  // Latest-wins: a slow reload started before a write (e.g. the one saveEvent
+  // fires) must not overwrite newer state such as a just-saved poster path.
+  const reloadSeq = useRef(0);
   const reload = useCallback(async () => {
+    const seq = ++reloadSeq.current;
     if (!userId) {
       setEvents([]);
       setSubscriptions([]);
@@ -100,6 +107,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       fetchSubscriptions(),
       fetchSharedWithMe(userId),
     ]);
+    if (seq !== reloadSeq.current) return;
     setEvents(e);
     setSubscriptions(s);
     setSharedWithMe(shares);
@@ -259,6 +267,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
       await deleteStorageForEvent(id); // DB photo rows cascade with the event
       await deleteEventRow(id);
+      clearPending(id);
       setEvents((cur) => cur.filter((e) => e.id !== id));
       reload().catch(() => {});
     },
@@ -271,20 +280,27 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const prev = events.find((e) => e.id === eventId);
 
       if (file) {
+        // 1) upload the new file, 2) link it to the event, 3) only then remove
+        // the previous files — a failure at any step keeps the old poster.
         const path = await uploadEventPoster(userId, eventId, file);
         if (import.meta.env.DEV) console.debug("[SHOW TIME] poster uploaded:", path);
         try {
           const row = await setPosterPath(eventId, path);
           if (import.meta.env.DEV) console.debug("[SHOW TIME] event poster saved:", row);
         } catch (err) {
-          // Surface the real cause: upload succeeded but the DB update failed
-          // (e.g. the poster_image_path column is missing — run schema.sql).
+          // Upload succeeded but the DB update failed (e.g. the
+          // poster_image_path column is missing — run schema.sql).
           console.error("[SHOW TIME] שמירת נתיב הכרזה נכשלה:", err);
+          await deleteEventPoster(path).catch(() => {});
           throw err;
         }
         setEvents((cur) =>
           cur.map((e) => (e.id === eventId ? { ...e, posterImagePath: path } : e)),
         );
+        await removeOtherPosterFiles(userId, eventId, path).catch(() => {});
+        if (prev?.posterImagePath && prev.posterImagePath !== path) {
+          await deleteEventPoster(prev.posterImagePath).catch(() => {});
+        }
       } else {
         if (prev?.posterImagePath) {
           await deleteEventPoster(prev.posterImagePath).catch(() => {});

@@ -26,9 +26,11 @@ vi.mock("../../src/smartImport/api", async () => {
       return calls.impl(...a);
     },
     fetchRemotePoster: vi.fn(),
+    fetchCinemaFilms: (...a: unknown[]) => films.impl(...a),
   };
 });
 
+const films = vi.hoisted(() => ({ calls: [] as unknown[][], impl: async (..._a: unknown[]): Promise<unknown> => [] }));
 const pdf = vi.hoisted(() => ({ impl: async (_f: File): Promise<string> => "" }));
 vi.mock("../../src/smartImport/pdfText", () => {
   class PdfTextError extends Error {}
@@ -254,5 +256,55 @@ describe("Electronic tickets and ticket PDFs", () => {
     await flush();
     expect(screen.getByText("בדיקה ואישור פרטי האירוע")).toBeTruthy();
     expect(screen.getByDisplayValue(TICKET)).toBeTruthy();
+  });
+});
+
+describe("cinema ticket (Planet) from a PDF / pasted text", () => {
+  // Synthetic ticket text (invented customer; no booking number or barcode).
+  const TICKET_TEXT = [
+    "פלאנט ראשון לציון",
+    "שם הסרט:\tישראל ישראלי",
+    "אני רוקי\tשם:",
+    "תאריך: 12/12/2026",
+    "שעה: 15:45",
+    "אולם: 14\tשורה: 5\tכיסא: 6",
+  ].join("\n");
+  const POSTER = "https://www.planetcinema.co.il/xmedia-cw/repo/feats/posters/8531S2R.jpg";
+
+  it("title from the official film list (never the customer), official poster, all fields", async () => {
+    films.calls = [];
+    films.impl = async (...a: unknown[]) => {
+      films.calls.push(a);
+      return [{ name: "אני רוקי", year: "2026", poster: POSTER }];
+    };
+    renderPage("/events/new/import/text");
+    fireEvent.change(screen.getByLabelText("טקסט ההזמנה"), { target: { value: TICKET_TEXT } });
+    fireEvent.click(screen.getByRole("button", { name: "ניתוח הטקסט" }));
+    await flush();
+    // Only the chain id is sent — nothing from the ticket.
+    expect(films.calls).toEqual([["planet", expect.any(AbortSignal)]]);
+    expect(screen.getByText("בדיקה ואישור פרטי האירוע")).toBeTruthy();
+    expect(screen.getByDisplayValue("אני רוקי")).toBeTruthy();
+    expect(screen.queryByDisplayValue("ישראל ישראלי")).toBeNull();
+    expect(screen.getByDisplayValue("פלאנט ראשון לציון")).toBeTruthy();
+    expect(screen.getByDisplayValue("ראשון לציון")).toBeTruthy();
+    expect(screen.getByDisplayValue("2026-12-12")).toBeTruthy();
+    expect(screen.getByDisplayValue("אולם 14, שורה 5, מקום 6")).toBeTruthy();
+    expect((screen.getByDisplayValue("🎬 סרט") as HTMLSelectElement).value).toBe("movie");
+    expect(screen.getByAltText("תצוגה מקדימה של הכרזה").getAttribute("src")).toBe(POSTER);
+  });
+
+  it("official list unavailable → still imports; ambiguous title is flagged, never the customer's name", async () => {
+    films.impl = async () => {
+      throw new ImportError("rate_limited", "x");
+    };
+    renderPage("/events/new/import/text");
+    fireEvent.change(screen.getByLabelText("טקסט ההזמנה"), { target: { value: TICKET_TEXT } });
+    fireEvent.click(screen.getByRole("button", { name: "ניתוח הטקסט" }));
+    await flush();
+    expect(screen.getByText("בדיקה ואישור פרטי האירוע")).toBeTruthy();
+    expect(screen.queryByDisplayValue("ישראל ישראלי")).toBeNull();
+    expect(screen.getByDisplayValue("אני רוקי")).toBeTruthy();
+    expect(screen.getByText("יש לוודא את הפרטים לפני השמירה")).toBeTruthy();
   });
 });

@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
 import EventForm from "./EventForm";
-import { ImportError, importFromUrl } from "../smartImport/api";
-import { buildDraft, mergeExtracted, type ImportDraft } from "../smartImport/draft";
+import { ImportError, fetchCinemaFilms, importFromUrl } from "../smartImport/api";
+import { applyOfficialFilm, buildDraft, mergeExtracted, usablePosters, type ImportDraft } from "../smartImport/draft";
+import { findCinema } from "../../supabase/functions/_shared/smart-import/cinemas";
+import { hasFilmList } from "../../supabase/functions/_shared/smart-import/officialFilms";
 import { PdfTextError, extractPdfTextInBrowser } from "../smartImport/pdfText";
 import { parseEventText } from "../../supabase/functions/_shared/smart-import/textParse";
 import type { ExtractedEvent } from "../../supabase/functions/_shared/smart-import/types";
@@ -99,6 +101,29 @@ export default function SmartImport() {
     setStep({ kind: "review", draft });
   }
 
+  /**
+   * Text/PDF import of a cinema ticket: confirm the movie title against the
+   * cinema's official film list and take the official poster. Only the chain
+   * id is sent; matching runs here. Best effort — failures just skip it.
+   */
+  async function finishText(ev: ExtractedEvent, notes: string[] = []) {
+    const chain = ev.category?.value === "movie" ? findCinema(text.split("\n"))?.chain : null;
+    let out = ev;
+    if (hasFilmList(chain)) {
+      const ctrl = new AbortController();
+      abortRef.current = ctrl;
+      setStep({ kind: "loading" });
+      try {
+        out = applyOfficialFilm(ev, await fetchCinemaFilms(chain, ctrl.signal), text.split("\n"));
+      } catch (e) {
+        if ((e as Error).name === "AbortError") return;
+      } finally {
+        if (abortRef.current === ctrl) abortRef.current = null;
+      }
+    }
+    toReview(out, "text", notes, ev.url?.value);
+  }
+
   async function onImportUrl(e: React.FormEvent) {
     e.preventDefault();
     if (step.kind === "loading") return;
@@ -124,7 +149,7 @@ export default function SmartImport() {
     }
     const link = parsed.url?.value ? normalizeUrl(parsed.url.value) : null;
     if (link) setStep({ kind: "enrich", parsed, url: link });
-    else toReview(parsed, "text", [], parsed.url?.value);
+    else void finishText(parsed);
   }
 
   async function onPdfChosen(e: React.ChangeEvent<HTMLInputElement>) {
@@ -146,10 +171,14 @@ export default function SmartImport() {
   async function onEnrich(parsed: ExtractedEvent, link: string) {
     const page = await fetchPage(link);
     if (page) {
-      toReview(mergeExtracted(parsed, page.event), "text", page.notes, parsed.url?.value);
+      const merged = mergeExtracted(parsed, page.event);
+      // A poster and a confirmed title → no extra lookup needed.
+      if (usablePosters(merged.posters).length && merged.title?.confidence === "detected") {
+        toReview(merged, "text", page.notes, parsed.url?.value);
+      } else await finishText(merged, page.notes);
     } else {
       // Page unreadable / cancelled: continue with the text alone.
-      toReview(parsed, "text", [], parsed.url?.value);
+      await finishText(parsed);
     }
   }
 
@@ -200,7 +229,7 @@ export default function SmartImport() {
             רק הקישור עצמו נשלח לקריאה — לא תוכן ההודעה.
           </p>
           <div className="btn-row">
-            <button type="button" className="btn ghost" style={{ flex: 1 }} onClick={() => toReview(step.parsed, "text", [], step.parsed.url?.value)}>
+            <button type="button" className="btn ghost" style={{ flex: 1 }} onClick={() => void finishText(step.parsed)}>
               המשך בלי
             </button>
             <button type="button" className="btn primary" style={{ flex: 1 }} onClick={() => onEnrich(step.parsed, step.url)}>

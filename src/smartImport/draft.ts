@@ -10,6 +10,11 @@ import type {
   PosterCandidate,
 } from "../../supabase/functions/_shared/smart-import/types";
 import { isPrivateTicketUrl } from "../../supabase/functions/_shared/smart-import/privateLinks";
+import {
+  findFilmInLines,
+  matchFilm,
+  type CinemaFilm,
+} from "../../supabase/functions/_shared/smart-import/officialFilms";
 import type { NewEventInput } from "../store/AppStore";
 import type { CategoryId } from "../types";
 
@@ -154,14 +159,17 @@ export function buildDraft(ev: ExtractedEvent, origin: ImportOrigin, originalUrl
   form.notes = notesLines.join("\n");
   status.notes = notesLines.length ? { state: "verify", hint: "נוסף מתוך פרטי הייבוא — אפשר לערוך או למחוק" } : undefined;
 
-  if (!ev.posters.length && origin === "url") messages.push("לא נמצאה כרזה מתאימה");
+  const posters = usablePosters(ev.posters);
+  if (!posters.length && origin === "url") messages.push("לא נמצאה כרזה מתאימה");
+  // Never guess a title (e.g. the customer's name): ask for it instead.
+  if (!ev.title) messages.push(MISSING_TITLE);
 
   return {
     origin,
     form,
     status,
     performances: ev.performances,
-    posters: ev.posters,
+    posters,
     notes: messages,
     enrichUrl: origin === "text" ? ev.url?.value : undefined,
   };
@@ -186,6 +194,7 @@ export function applyPerformance(form: NewEventInput, p: Performance): NewEventI
  */
 export function mergeExtracted(primary: ExtractedEvent, secondary: ExtractedEvent): ExtractedEvent {
   const out: ExtractedEvent = { ...secondary, ...stripUndefined(primary) };
+  out.title = mergeTitle(primary.title, secondary.title);
   // Booking text wins on date/time; page performances only matter if the
   // text had no date at all.
   if (primary.date) out.performances = [];
@@ -196,6 +205,71 @@ export function mergeExtracted(primary: ExtractedEvent, secondary: ExtractedEven
   out.url = secondary.url ?? primary.url;
   return out;
 }
+
+const STRUCTURED: FieldSource[] = ["jsonld", "microdata", "ticket", "official"];
+
+/**
+ * Booking text vs. the event page: a reliably labelled booking title wins; a
+ * weak one yields to the page's structured title. Either way a different value
+ * is offered as a one-tap alternative, so a wrong title is easy to spot.
+ */
+function mergeTitle(text?: Extracted<string>, page?: Extracted<string>): Extracted<string> | undefined {
+  if (!text || !page) return text ?? page;
+  if (normTitle(text.value) === normTitle(page.value)) return { ...text, confidence: "detected" };
+  if (text.confidence === "verify" && STRUCTURED.includes(page.source)) {
+    return { ...page, confidence: "verify", alternatives: [text.value] };
+  }
+  return { ...text, confidence: "verify", alternatives: [page.value] };
+}
+
+const normTitle = (s: string) => s.toLowerCase().replace(/["'״׳`’‘“”.,:;!?()\-–]/g, " ").replace(/\s+/g, " ").trim();
+
+/**
+ * Confirm or find the movie title in the cinema's official film list (fetched
+ * by chain only; matched here, on the device) and put its official poster
+ * first. Exact name matches only — a missing poster beats a wrong film.
+ */
+export function applyOfficialFilm(ev: ExtractedEvent, films: CinemaFilm[], lines: string[]): ExtractedEvent {
+  const current = ev.title?.value;
+  let film = current ? matchFilm(films, current) : null;
+  const out: ExtractedEvent = { ...ev };
+  if (film && ev.title) {
+    out.title = { ...ev.title, confidence: ev.title.alternatives?.length ? ev.title.confidence : "detected" };
+  } else {
+    film = findFilmInLines(films, lines);
+    if (film) {
+      out.title = {
+        value: film.name,
+        source: "official",
+        confidence: "verify",
+        alternatives: current && current !== film.name ? [current] : undefined,
+      };
+    }
+  }
+  if (film?.poster) {
+    out.posters = [{ url: film.poster, source: "official" }, ...ev.posters.filter((p) => p.url !== film!.poster)];
+  }
+  return out;
+}
+
+/** Site-wide images that are never an event's poster (logos, share cards, placeholders). */
+const GENERIC_FILE =
+  /(?:^|[_\-.])(?:logo|favicon|sprite|placeholder|default|no[-_]?image|cinema[-_]card|share[-_]?(?:image|card)|og[-_]?(?:image[-_])?default|social[-_]?share|fb[-_]?share|apple-touch-icon)(?:[_\-.]|$)/i;
+const GENERIC_FOLDER = /^(?:logos?|icons?|favicons?|sprites?|placeholders?)$/i;
+
+export function usablePosters(posters: PosterCandidate[]): PosterCandidate[] {
+  return posters.filter((p) => {
+    try {
+      const parts = decodeURIComponent(new URL(p.url).pathname).split("/").filter(Boolean);
+      const file = parts.pop() ?? "";
+      return !GENERIC_FILE.test(file) && !parts.some((d) => GENERIC_FOLDER.test(d));
+    } catch {
+      return false;
+    }
+  });
+}
+
+export const MISSING_TITLE = "לא זוהה שם האירוע בוודאות — יש להשלים אותו לפני השמירה";
 
 function stripUndefined(e: ExtractedEvent): Partial<ExtractedEvent> {
   const o: Record<string, unknown> = {};
